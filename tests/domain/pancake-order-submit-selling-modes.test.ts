@@ -45,12 +45,14 @@ function buildMockPrisma({
   negativeStockLimit = -20,
   isComposite = false,
   sharedStandardAndComposite = false,
+  paymentMethod = "COD",
 }: {
   initialOrderState?: "DRAFT" | "VALIDATING" | "POS_SUBMITTING" | "CONFIRMED" | "SYNC_UNKNOWN" | "REJECTED";
   sellingMode?: "STANDARD" | "OVERSELL" | "PREORDER";
   negativeStockLimit?: number;
   isComposite?: boolean;
   sharedStandardAndComposite?: boolean;
+  paymentMethod?: "COD" | "BANK_TRANSFER";
 } = {}) {
   let orderState = initialOrderState;
   let pancakeOrderId: string | null = null;
@@ -61,6 +63,7 @@ function buildMockPrisma({
     publicCode,
     pancakeShopId: shopId,
     state: orderState,
+    paymentMethod,
     syncErrorCode: syncErrorCode as string | null,
     pancakeOrderId: pancakeOrderId as string | null,
     checkoutSnapshottedAt: new Date("2026-09-18T05:00:00.000Z"),
@@ -672,6 +675,31 @@ test("Pancake request preserves the shipping address and keeps the order marker 
   const req: PancakeCreateOrderRequest = capturedRequest;
   assert.equal(req.note, `Test Order Note [ORDER:${publicCode}]`);
   assert.equal(req.shipping_address.address, "123 Test Street");
+});
+
+test("BANK_TRANSFER submission sends status 1, cod 0, and preserves the awaiting-payment note", async () => {
+  const prismaMock = buildMockPrisma({ sellingMode: "STANDARD", paymentMethod: "BANK_TRANSFER" });
+  let capturedRequest: PancakeCreateOrderRequest | null = null;
+
+  const gateway = {
+    async fetchVariations() {
+      return [buildCatalogVariation(pancakeVariationId, 5)];
+    },
+    async createOrder(req: PancakeCreateOrderRequest) {
+      capturedRequest = req;
+      return { id: 70014 };
+    },
+  };
+
+  const service = createPancakeOrderSubmissionService(prismaMock, gateway);
+  const result = await service.submit({ publicCode, shopId });
+
+  assert.deepEqual(result, { ok: true, state: "CONFIRMED", pancakeOrderId: "70014" });
+  assert.ok(capturedRequest);
+  const req: PancakeCreateOrderRequest = capturedRequest;
+  assert.equal(req.status, 1);
+  assert.equal(req.cod, 0);
+  assert.equal(req.note, `Test Order Note [CHUYỂN KHOẢN - chờ thanh toán] [ORDER:${publicCode}]`);
 });
 
 test("Definite HTTP 4xx rejection marks order as REJECTED with ORDER_REJECTED", async () => {

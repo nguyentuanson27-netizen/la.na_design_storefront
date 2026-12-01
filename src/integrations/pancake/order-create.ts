@@ -68,11 +68,16 @@ type PancakeTwoLevelShippingAddress = PancakeShippingContact & {
 
 export type PancakeShippingAddress = PancakeLegacyShippingAddress | PancakeTwoLevelShippingAddress;
 
+/** Pancake POS status code `1` (`submitted`, "Đã xác nhận"). */
+export const PANCAKE_ORDER_CONFIRMED_STATUS = 1 as const;
+
 export type PancakeCreateOrderRequest = {
   shop_id: number;
   account?: number;
   bill_full_name: string;
   bill_phone_number: string;
+  /** Pancake POS order status (`1` = `submitted` / "Đã xác nhận"). */
+  status: typeof PANCAKE_ORDER_CONFIRMED_STATUS;
   shipping_fee: number;
   is_free_shipping: boolean;
   received_at_shop: false;
@@ -175,6 +180,7 @@ export function buildPancakeCreateOrderRequest(
     ...(orderSourceId === undefined ? {} : { account: orderSourceId }),
     bill_full_name: guestName,
     bill_phone_number: guestPhone,
+    status: PANCAKE_ORDER_CONFIRMED_STATUS,
     shipping_fee: shippingFeeVnd,
     is_free_shipping: shippingFeeVnd === 0,
     received_at_shop: false,
