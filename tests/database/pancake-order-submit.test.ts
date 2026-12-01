@@ -108,6 +108,7 @@ test("submission durably enters POS_SUBMITTING before exactly one successful Pan
       conversionTime = persisted.purchaseOccurredAt?.toISOString();
       assert.ok(conversionTime, "persist conversion time before an ambiguous external write is possible");
       assert.equal(request.shop_id, shopId);
+      assert.equal(request.status, 1);
       assert.equal(request.items[0]?.variation_id, "order-variation-001");
       assert.equal(request.items[0]?.variation_info.retail_price, 500_000);
       assert.equal("cod" in request, false);

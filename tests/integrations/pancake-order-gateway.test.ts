@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { createPancakeOrderGateway } from "../../src/integrations/pancake/order-gateway.ts";
 import type { PancakeCatalogVariation } from "../../src/integrations/pancake/catalog-contract.ts";
-import type { PancakeCreateOrderRequest } from "../../src/integrations/pancake/order-create.ts";
+import { PANCAKE_ORDER_CONFIRMED_STATUS, type PancakeCreateOrderRequest } from "../../src/integrations/pancake/order-create.ts";
 
 type PostJsonOptions = Readonly<{ expectedStatus?: number | readonly number[] }>;
 type TestGatewayClient = {
@@ -19,6 +19,7 @@ const request: PancakeCreateOrderRequest = {
   shop_id: 4_741_464,
   bill_full_name: "Nguyễn Văn A",
   bill_phone_number: "0901234567",
+  status: PANCAKE_ORDER_CONFIRMED_STATUS,
   shipping_fee: 30_000,
   is_free_shipping: false,
   received_at_shop: false,

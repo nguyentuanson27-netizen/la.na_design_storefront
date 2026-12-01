@@ -195,6 +195,8 @@ PR #44 then captured a fingerprinted raw OpenAPI document through the bounded lo
 
 Therefore PR #45 does not infer `cod = merchandise subtotal + shipping fee`; the strict create-order mapper omits `cod` until trusted semantic evidence authorizes a value. The website-owned shipping policy may still populate the separately reviewed `shipping_fee` field; that policy is not evidence for `cod` semantics.
 
+Website create-order payloads explicitly send `status: 1` (`submitted` / `"Đã xác nhận"`, matching the official `POST /shops/{SHOP_ID}/orders` `status` integer enum in the Pancake POS OpenAPI specification) so orders transferred from the website enter POS in the confirmed state rather than defaulting to `0` (`new`).
+
 C7 also persists the source `pancakeShopId` with every new checkout snapshot. C8 requires the runtime server configuration to match that persisted scope and then uses the persisted value for live validation and order creation. The migration deliberately leaves pre-existing orders with `pancakeShopId = NULL`; those rows fail closed with `SHOP_SCOPE_UNVERIFIED` because their original shop cannot be proven. They are never backfilled from the current `PANCAKE_SHOP_ID`.
 
 Manual review of the fingerprinted document still found no trustworthy native idempotency key, uniqueness guarantee, `request_id`, or verified website-origin reference semantics. Accordingly:

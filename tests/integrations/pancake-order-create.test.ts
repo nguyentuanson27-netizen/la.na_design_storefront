@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildPancakeCreateOrderRequest,
+  PANCAKE_ORDER_CONFIRMED_STATUS,
   parsePancakeCreateOrderResponse,
 } from "../../src/integrations/pancake/order-create.ts";
 import { PancakeClient } from "../../src/integrations/pancake/client.ts";
@@ -32,6 +33,7 @@ test("create-order mapper emits only the reviewed server-owned allowlist and omi
     shop_id: 920_007,
     bill_full_name: "Nguyễn Văn A",
     bill_phone_number: "0901234567",
+    status: PANCAKE_ORDER_CONFIRMED_STATUS,
     shipping_fee: 30_000,
     is_free_shipping: false,
     received_at_shop: false,
@@ -53,10 +55,10 @@ test("create-order mapper emits only the reviewed server-owned allowlist and omi
     note: "Gọi trước khi giao",
   });
 
+  assert.equal(request.status, 1);
   assert.equal("cod" in request, false);
   assert.equal("custom_id" in request, false);
   assert.equal("cash" in request, false);
-  assert.equal("status" in request, false);
 });
 
 test("a two-level address (no district) is sent in the shape Pancake POS stores for 'Địa chỉ mới'", () => {
