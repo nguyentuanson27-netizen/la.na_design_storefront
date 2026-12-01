@@ -50,7 +50,14 @@ async function createDraft(
     quantity = 2,
     shippingFee = 30_000,
     pancakeShopId = shopId,
-  }: { price?: number; quantity?: number; shippingFee?: number; pancakeShopId?: number | null } = {},
+    paymentMethod = "COD",
+  }: {
+    price?: number;
+    quantity?: number;
+    shippingFee?: number;
+    pancakeShopId?: number | null;
+    paymentMethod?: "COD" | "BANK_TRANSFER";
+  } = {},
 ) {
   await cleanup(key);
   const subtotal = price * quantity;
@@ -58,6 +65,7 @@ async function createDraft(
     data: {
       publicCode: `submit-${key}`,
       pancakeShopId,
+      paymentMethod,
       state: "DRAFT",
       checkoutSnapshottedAt: new Date("2026-08-11T08:40:00.000Z"),
       guestName: "Nguyễn Văn A",
@@ -385,5 +393,29 @@ test("concurrent submitters cannot issue two Pancake order POSTs", async () => {
   release();
   assert.deepEqual(await first, { ok: true, state: "CONFIRMED", pancakeOrderId: "700003" });
   assert.equal(createCalls, 1);
+  await cleanup(key);
+});
+
+test("BANK_TRANSFER submission sends status 1, cod 0, and preserves the awaiting-payment note", async () => {
+  const key = "bank-transfer";
+  const order = await createDraft(key, { paymentMethod: "BANK_TRANSFER" });
+  let captured: Record<string, unknown> | undefined;
+
+  const service = createPancakeOrderSubmissionService(prisma, {
+    async fetchVariations() {
+      return [liveVariation()];
+    },
+    async createOrder(request) {
+      captured = request as unknown as Record<string, unknown>;
+      return { id: 700_004 };
+    },
+  });
+
+  const result = await service.submit({ publicCode: order.publicCode, shopId });
+  assert.deepEqual(result, { ok: true, state: "CONFIRMED", pancakeOrderId: "700004" });
+  assert.ok(captured);
+  assert.equal(captured.status, 1);
+  assert.equal(captured.cod, 0);
+  assert.equal(captured.note, `Gọi trước khi giao [CHUYỂN KHOẢN - chờ thanh toán] [ORDER:${order.publicCode}]`);
   await cleanup(key);
 });

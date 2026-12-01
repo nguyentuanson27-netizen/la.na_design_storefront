@@ -318,3 +318,24 @@ test("create-order mapper sends cod 0 only for a bank-transfer order", () => {
   assert.equal("cod" in buildPancakeCreateOrderRequest({ ...base, paymentMethod: "COD" }), false);
   assert.equal("cod" in buildPancakeCreateOrderRequest(base), false);
 });
+
+test("BANK_TRANSFER regression: emits status 1, cod 0, and preserves the awaiting-payment note", () => {
+  const awaitingPaymentNote = "Giao giờ hành chính [CHUYỂN KHOẢN - chờ thanh toán] [ORDER:LA-TEST0001]";
+  const request = buildPancakeCreateOrderRequest({
+    shopId: 920_007,
+    guestName: "Nguyễn Văn A",
+    guestPhone: "0901234567",
+    provinceRef: "province-01",
+    districtRef: "district-001",
+    communeRef: "commune-0001",
+    addressDetail: "12 Đường A",
+    note: awaitingPaymentNote,
+    paymentMethod: "BANK_TRANSFER",
+    shippingFeeVnd: 30_000,
+    lines: [{ pancakeVariationId: "variation-001", quantity: 1, unitPriceVnd: 500_000 }],
+  });
+
+  assert.equal(request.status, 1);
+  assert.equal(request.cod, 0);
+  assert.equal(request.note, awaitingPaymentNote);
+});
