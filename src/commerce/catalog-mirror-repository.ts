@@ -387,20 +387,39 @@ export async function writeObservedWarehouseStocks(
 
   // Each shop's reads are ordered by their own durable marker, which survives a read that observed
   // no warehouse row at all (it leaves no row to carry the read's start).
-  const stamped = await tx.variantMirror.updateMany({
-    where:
-      scope.kind === "primary"
-        ? {
-            id: variantId,
-            OR: [{ stockObservedAt: null }, { stockObservedAt: { lte: observedAt } }],
-          }
-        : {
-            id: variantId,
-            OR: [{ secondaryStockObservedAt: null }, { secondaryStockObservedAt: { lte: observedAt } }],
-          },
-    data: scope.kind === "primary" ? { stockObservedAt: observedAt } : { secondaryStockObservedAt: observedAt },
-  });
-  if (stamped.count === 0) return false;
+  if (scope.kind === "primary") {
+    const stamped = await tx.variantMirror.updateMany({
+      where: {
+        id: variantId,
+        OR: [{ stockObservedAt: null }, { stockObservedAt: { lte: observedAt } }],
+      },
+      data: { stockObservedAt: observedAt },
+    });
+    if (stamped.count === 0) return false;
+  } else {
+    const existingWatermark = await tx.variantSecondaryStockWatermark.findUnique({
+      where: {
+        variantId_secondaryShopId: { variantId, secondaryShopId: scope.shopId },
+      },
+      select: { observedAt: true },
+    });
+    if (existingWatermark) {
+      if (existingWatermark.observedAt.getTime() > observedAt.getTime()) return false;
+      const stamped = await tx.variantSecondaryStockWatermark.updateMany({
+        where: {
+          variantId,
+          secondaryShopId: scope.shopId,
+          observedAt: { lte: observedAt },
+        },
+        data: { observedAt },
+      });
+      if (stamped.count === 0) return false;
+    } else {
+      await tx.variantSecondaryStockWatermark.create({
+        data: { variantId, secondaryShopId: scope.shopId, observedAt },
+      });
+    }
+  }
 
   const secondarySku = scope.kind === "secondary" ? { secondarySku: scope.sku ?? null } : {};
   const currentKeys = keyed.map(({ key }) => key);

@@ -8,7 +8,7 @@ import { createCatalogMirrorRepository } from "./catalog-mirror-repository.ts";
 import { syncPancakeCatalog } from "./catalog-sync.ts";
 import { createInventorySignalRepository } from "./pancake-inventory-signals.ts";
 import {
-  configureSecondaryShop,
+  configureSecondaryShops,
   purgeSecondaryWarehouseStock,
   SecondaryConfigurationError,
   syncSecondaryShopInventory,
@@ -34,16 +34,16 @@ export async function syncConfiguredPancakeCatalog({
   /** Test seams for the two steps whose failure the cycle must tell apart. */
   seams?: Readonly<{
     syncCatalog?: typeof syncPancakeCatalog;
-    configureSecondary?: typeof configureSecondaryShop;
-    withdrawSecondary?: typeof configureSecondaryShop;
+    configureSecondary?: typeof configureSecondaryShops;
+    withdrawSecondary?: typeof configureSecondaryShops;
   }>;
 } = {}) {
   const config = readPancakeConfig();
   const client = new PancakeClient({ apiKey: config.apiKey });
   const repository = createCatalogMirrorRepository(prisma);
   const syncCatalog = seams.syncCatalog ?? syncPancakeCatalog;
-  const configureSecondary = seams.configureSecondary ?? configureSecondaryShop;
-  const withdrawSecondary = seams.withdrawSecondary ?? configureSecondaryShop;
+  const configureSecondary = seams.configureSecondary ?? configureSecondaryShops;
+  const withdrawSecondary = seams.withdrawSecondary ?? configureSecondaryShops;
 
   // Before the primary read, and whatever it turns out to do: what the configuration says about the
   // secondary shop (off, or another shop) is applied from the database alone. A primary outage must
@@ -87,23 +87,23 @@ export async function syncConfiguredPancakeCatalog({
 }
 
 /**
- * Applies the configured secondary shop (or its absence) to the database: stores which shop is
- * configured and removes the stock of any other. Needs the database only, never the network.
+ * Applies the configured secondary shops (or an empty list) to the database: stores which shops are
+ * active and removes the stock of any others. Needs the database only, never the network.
  *
  * Throws on failure: a configuration that could not be applied must not pass for applied.
  */
 async function applySecondaryConfiguration(
   config: ReturnType<typeof readPancakeConfig>,
-  configureSecondary: typeof configureSecondaryShop,
+  configureSecondary: typeof configureSecondaryShops,
   clock?: () => Date,
 ): Promise<void> {
   const { removed } = await configureSecondary(prisma, {
     primaryShopId: config.shopId,
-    secondaryShopId: config.secondaryShop?.shopId ?? null,
+    secondaryShopIds: (config.secondaryShops ?? []).map((shop) => shop.shopId),
     observedAt: clock ? clock() : new Date(),
   });
   if (removed > 0) {
-    console.warn(`Removed ${removed} secondary warehouse stock row(s) that do not belong to the configured secondary shop`);
+    console.warn(`Removed ${removed} secondary warehouse stock row(s) that do not belong to the configured secondary shops`);
   }
 }
 
@@ -114,17 +114,17 @@ async function applySecondaryConfiguration(
  */
 async function withdrawAllSecondaryStock(
   config: ReturnType<typeof readPancakeConfig>,
-  withdraw: typeof configureSecondaryShop,
+  withdraw: typeof configureSecondaryShops,
   clock?: () => Date,
 ): Promise<void> {
   try {
-    // "No secondary shop" is stored and every secondary row removed in ONE transaction under the
-    // catalog-sync lock: a worker that read the old shop before this finds another value (and another
-    // epoch) when it takes the lock, so it cannot write the rows back. The next cycle that does apply
-    // the configuration activates its shop afresh.
+    // "No secondary shops" is stored and every secondary row removed in ONE transaction under the
+    // catalog-sync lock: a worker that read an old shop before this finds it inactive (and its
+    // epoch retired) when it takes the lock, so it cannot write the rows back. The next cycle that
+    // does apply the configuration activates its shops afresh.
     const { removed } = await withdraw(prisma, {
       primaryShopId: config.shopId,
-      secondaryShopId: null,
+      secondaryShopIds: [],
       observedAt: clock ? clock() : new Date(),
     });
     if (removed > 0) console.warn(`Withdrew ${removed} secondary warehouse stock row(s) until the configuration can be applied`);
@@ -134,28 +134,32 @@ async function withdrawAllSecondaryStock(
 }
 
 /**
- * Drops this shop's stock once its sync has been failing for too long. Best-effort and never
- * throws: unlike the configuration it only limits how stale a figure can get.
+ * Drops each configured secondary shop's stock once its sync has been failing for too long. Best-effort
+ * and never throws: unlike the configuration it only limits how stale a figure can get.
  */
 async function dropStaleSecondaryStock(
   config: ReturnType<typeof readPancakeConfig>,
   clock?: () => Date,
 ): Promise<void> {
-  if (!config.secondaryShop) return;
+  const secondaryShops = config.secondaryShops ?? [];
+  if (secondaryShops.length === 0) return;
   try {
     const now = clock ? clock() : new Date();
     const maxAgeMs =
       SECONDARY_STOCK_MAX_AGE_INTERVALS *
       parseCatalogSyncIntervalSeconds(process.env.CATALOG_SYNC_INTERVAL_SECONDS) *
       1000;
-    const removedStale = await purgeSecondaryWarehouseStock(prisma, {
-      primaryShopId: config.shopId,
-      shopId: config.secondaryShop.shopId,
-      syncedBefore: new Date(now.getTime() - maxAgeMs),
-      observedAt: now,
-    });
-    if (removedStale > 0) {
-      console.error(`Dropped ${removedStale} stale secondary warehouse stock row(s): secondary sync is failing`);
+    const syncedBefore = new Date(now.getTime() - maxAgeMs);
+    for (const secondary of secondaryShops) {
+      const removedStale = await purgeSecondaryWarehouseStock(prisma, {
+        primaryShopId: config.shopId,
+        shopId: secondary.shopId,
+        syncedBefore,
+        observedAt: now,
+      });
+      if (removedStale > 0) {
+        console.error(`Dropped ${removedStale} stale secondary warehouse stock row(s): secondary sync is failing`);
+      }
     }
   } catch {
     console.error("Stale secondary stock could not be dropped");
@@ -163,34 +167,43 @@ async function dropStaleSecondaryStock(
 }
 
 /**
- * Reads the secondary shop's stock into the mirror. Never throws: the secondary shop only
- * contributes stock, so its failure must not fail the primary catalog sync that already committed.
+ * Reads each configured secondary shop's stock into the mirror. Never throws: secondary shops only
+ * contribute stock, so their failure must not fail the primary catalog sync that already committed,
+ * and one failing secondary shop does not block the remaining secondary shops from syncing.
  */
 async function refreshSecondaryInventory(
   config: ReturnType<typeof readPancakeConfig>,
-  configureSecondary: typeof configureSecondaryShop,
+  configureSecondary: typeof configureSecondaryShops,
   clock?: () => Date,
 ): Promise<void> {
-  if (!config.secondaryShop) return;
-  const { shopId, apiKey } = config.secondaryShop;
+  const secondaryShops = config.secondaryShops ?? [];
+  if (secondaryShops.length === 0) return;
   try {
-    // Before the first catalog sync there was no state row to store the configured shop in; now
+    // Before the first catalog sync there was no state row to store the configured shops in; now
     // there is. A no-op on every later cycle.
     await configureSecondary(prisma, {
       primaryShopId: config.shopId,
-      secondaryShopId: shopId,
+      secondaryShopIds: secondaryShops.map((shop) => shop.shopId),
       observedAt: clock ? clock() : new Date(),
     });
-    await syncSecondaryShopInventory({
-      primaryShopId: config.shopId,
-      secondaryShopId: shopId,
-      secondaryClient: new PancakeClient({ apiKey }),
-      prisma,
-      ...(clock ? { clock } : {}),
-    });
   } catch {
-    // Fixed text only, like the rest of the sync: never a Pancake payload or credential.
     console.error("Secondary Pancake shop inventory sync failed");
+    return;
+  }
+
+  for (const { shopId, apiKey } of secondaryShops) {
+    try {
+      await syncSecondaryShopInventory({
+        primaryShopId: config.shopId,
+        secondaryShopId: shopId,
+        secondaryClient: new PancakeClient({ apiKey }),
+        prisma,
+        ...(clock ? { clock } : {}),
+      });
+    } catch {
+      // Fixed text only, like the rest of the sync: never a Pancake payload or credential.
+      console.error("Secondary Pancake shop inventory sync failed");
+    }
   }
 }
 

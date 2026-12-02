@@ -8,8 +8,8 @@ export type PancakeConfig = {
   shopId: number;
   /** Pancake POS order source ID (`PANCAKE_ORDER_SOURCE_ID`); absent when not configured. */
   orderSourceId?: number;
-  /** Optional secondary Pancake shop for read-only inventory aggregation by SKU. */
-  secondaryShop?: PancakeSecondaryShopConfig;
+  /** Optional secondary Pancake shops for read-only inventory aggregation by SKU. */
+  secondaryShops?: readonly PancakeSecondaryShopConfig[];
 };
 
 type ServerEnvironment = Readonly<Record<string, string | undefined>>;
@@ -21,18 +21,20 @@ export class PancakeConfigError extends Error {
   }
 }
 
-export function readPancakeShopId(env: ServerEnvironment = process.env): number {
-  const shopIdInput = env.PANCAKE_SHOP_ID?.trim();
-  if (!shopIdInput || !/^\d+$/.test(shopIdInput)) {
-    throw new PancakeConfigError("PANCAKE_SHOP_ID must be a positive integer");
+function parsePositiveShopId(input: string | undefined, message: string): number {
+  const trimmed = input?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    throw new PancakeConfigError(message);
   }
-
-  const shopId = Number(shopIdInput);
+  const shopId = Number(trimmed);
   if (!Number.isSafeInteger(shopId) || shopId <= 0) {
-    throw new PancakeConfigError("PANCAKE_SHOP_ID must be a positive integer");
+    throw new PancakeConfigError(message);
   }
-
   return shopId;
+}
+
+export function readPancakeShopId(env: ServerEnvironment = process.env): number {
+  return parsePositiveShopId(env.PANCAKE_SHOP_ID, "PANCAKE_SHOP_ID must be a positive integer");
 }
 
 /**
@@ -65,20 +67,63 @@ export function readPancakeSecondaryShopConfig(
       "PANCAKE_SECONDARY_API_KEY must be configured when PANCAKE_SECONDARY_SHOP_ID is set",
     );
   }
-  if (!shopIdInput || !/^\d+$/.test(shopIdInput)) {
-    throw new PancakeConfigError(
-      "PANCAKE_SECONDARY_SHOP_ID must be a positive integer when PANCAKE_SECONDARY_API_KEY is set",
-    );
-  }
-
-  const shopId = Number(shopIdInput);
-  if (!Number.isSafeInteger(shopId) || shopId <= 0) {
-    throw new PancakeConfigError(
-      "PANCAKE_SECONDARY_SHOP_ID must be a positive integer when PANCAKE_SECONDARY_API_KEY is set",
-    );
-  }
+  const shopId = parsePositiveShopId(
+    shopIdInput,
+    "PANCAKE_SECONDARY_SHOP_ID must be a positive integer when PANCAKE_SECONDARY_API_KEY is set",
+  );
 
   return { apiKey, shopId };
+}
+
+/**
+ * Parses all configured read-only secondary Pancake shops: optional single `PANCAKE_SECONDARY_SHOP_ID`
+ * / `PANCAKE_SECONDARY_API_KEY` plus comma-separated `<shopId>:<apiKey>` pairs in `PANCAKE_SECONDARY_SHOPS`.
+ * Fails closed on malformed entries or duplicate shop IDs without ever echoing API keys.
+ */
+export function readPancakeSecondaryShopsConfig(
+  env: ServerEnvironment = process.env,
+): PancakeSecondaryShopConfig[] {
+  const shops: PancakeSecondaryShopConfig[] = [];
+  const seenShopIds = new Set<number>();
+
+  const single = readPancakeSecondaryShopConfig(env);
+  if (single) {
+    seenShopIds.add(single.shopId);
+    shops.push(single);
+  }
+
+  const rawList = env.PANCAKE_SECONDARY_SHOPS?.trim();
+  if (!rawList) {
+    return shops;
+  }
+
+  for (const rawEntry of rawList.split(",")) {
+    const entry = rawEntry.trim();
+    if (!entry) {
+      throw new PancakeConfigError("PANCAKE_SECONDARY_SHOPS must not contain empty entries");
+    }
+    const separatorIndex = entry.indexOf(":");
+    if (separatorIndex <= 0) {
+      throw new PancakeConfigError(
+        "PANCAKE_SECONDARY_SHOPS entries must use <shopId>:<apiKey> format",
+      );
+    }
+    const shopId = parsePositiveShopId(
+      entry.slice(0, separatorIndex),
+      "PANCAKE_SECONDARY_SHOPS shopId must be a positive integer",
+    );
+    const apiKey = entry.slice(separatorIndex + 1).trim();
+    if (!apiKey) {
+      throw new PancakeConfigError("PANCAKE_SECONDARY_SHOPS entry apiKey must not be blank");
+    }
+    if (seenShopIds.has(shopId)) {
+      throw new PancakeConfigError("Secondary Pancake shop IDs must be unique");
+    }
+    seenShopIds.add(shopId);
+    shops.push({ shopId, apiKey });
+  }
+
+  return shops;
 }
 
 export function readPancakeConfig(env: ServerEnvironment = process.env): PancakeConfig {
@@ -88,16 +133,16 @@ export function readPancakeConfig(env: ServerEnvironment = process.env): Pancake
   }
 
   const orderSourceId = readPancakeOrderSourceId(env);
-  const secondaryShop = readPancakeSecondaryShopConfig(env);
+  const secondaryShops = readPancakeSecondaryShopsConfig(env);
   const shopId = readPancakeShopId(env);
-  if (secondaryShop && secondaryShop.shopId === shopId) {
+  if (secondaryShops.some((secondary) => secondary.shopId === shopId)) {
     // The same shop read twice would add its stock to itself, in the mirror and at checkout alike.
-    throw new PancakeConfigError("PANCAKE_SECONDARY_SHOP_ID must differ from PANCAKE_SHOP_ID");
+    throw new PancakeConfigError("Secondary Pancake shop IDs must differ from PANCAKE_SHOP_ID");
   }
   return {
     apiKey,
     shopId,
     ...(orderSourceId === undefined ? {} : { orderSourceId }),
-    ...(secondaryShop ? { secondaryShop } : {}),
+    ...(secondaryShops.length > 0 ? { secondaryShops } : {}),
   };
 }

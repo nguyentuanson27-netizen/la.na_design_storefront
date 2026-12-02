@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   configureSecondaryShop,
+  configureSecondaryShops,
   normalizeSku,
   purgeSecondaryWarehouseStock,
   syncSecondaryShopInventory,
@@ -36,11 +37,13 @@ test("warehouse keys namespace secondary warehouses and refuse a colliding prima
   assert.throws(() => secondaryWarehouseKey(0, "wh-1"));
 });
 
-function recordingTx(options: { newerCount?: number } = {}) {
+function recordingTx(options: { newerCount?: number; existingSecondaryObservedAt?: Date | null } = {}) {
   type RecordedArgs = {
     create?: { pancakeWarehouseId?: string };
+    data?: Record<string, unknown>;
   } & Record<string, unknown>;
   const operations: Array<{ op: string; args: RecordedArgs }> = [];
+  const hasWatermark = options.existingSecondaryObservedAt !== undefined && options.existingSecondaryObservedAt !== null;
   const tx = {
     warehouseStock: {
       async count(args: RecordedArgs) {
@@ -60,6 +63,20 @@ function recordingTx(options: { newerCount?: number } = {}) {
       async updateMany(args: RecordedArgs) {
         operations.push({ op: "updateMany", args });
         return { count: 1 };
+      },
+    },
+    variantSecondaryStockWatermark: {
+      async findUnique(args: RecordedArgs) {
+        operations.push({ op: "watermarkFind", args });
+        return hasWatermark ? { observedAt: options.existingSecondaryObservedAt } : null;
+      },
+      async create(args: RecordedArgs) {
+        operations.push({ op: "watermarkCreate", args });
+        return {};
+      },
+      async updateMany(args: RecordedArgs) {
+        operations.push({ op: "watermarkUpdate", args });
+        return { count: options.existingSecondaryObservedAt && options.existingSecondaryObservedAt.getTime() > now.getTime() ? 0 : 1 };
       },
     },
   } as unknown as Parameters<typeof writeObservedWarehouseStocks>[0];
@@ -96,13 +113,10 @@ test("a secondary write is confined to its own namespace and never touches the p
     },
   });
   assert.equal(operations.find((o) => o.op === "upsert")?.args.create?.pancakeWarehouseId, "secondary:407962350:wh_sec_1");
-  // It is ordered by its own marker, never the primary's.
-  assert.deepEqual(operations.find((o) => o.op === "updateMany")?.args, {
-    where: {
-      id: "variant-001",
-      OR: [{ secondaryStockObservedAt: null }, { secondaryStockObservedAt: { lte: now } }],
-    },
-    data: { secondaryStockObservedAt: now },
+  // It is ordered by its own per-(variant, secondaryShopId) marker, never the primary's.
+  assert.equal(operations.find((o) => o.op === "updateMany"), undefined, "secondary writes must not update VariantMirror.stockObservedAt");
+  assert.deepEqual(operations.find((o) => o.op === "watermarkCreate")?.args, {
+    data: { variantId: "variant-001", secondaryShopId: 407962350, observedAt: now },
   });
 });
 
@@ -122,7 +136,10 @@ test("a secondary read that began earlier than the one already applied writes no
         return {};
       },
     },
-    variantMirror: {
+    variantSecondaryStockWatermark: {
+      async findUnique() {
+        return { observedAt: new Date("2026-11-02T12:05:00Z") };
+      },
       async updateMany() {
         return { count: 0 };
       },
@@ -251,8 +268,19 @@ function syncHarness({
       },
     },
     variantMirror: {
-      async updateMany(args: { data: Record<string, unknown> }) {
-        assert.deepEqual(Object.keys(args.data), ["secondaryStockObservedAt"], "a secondary sync must not stamp the primary watermark");
+      async updateMany() {
+        assert.fail("a secondary sync must not stamp the primary watermark");
+        return { count: 0 };
+      },
+    },
+    variantSecondaryStockWatermark: {
+      async findUnique() {
+        return null;
+      },
+      async create() {
+        return {};
+      },
+      async updateMany() {
         return { count: 1 };
       },
     },
@@ -297,11 +325,16 @@ function syncHarness({
             hookCalls.push("mapping");
             return primaryAtLockTime.filter(({ id }) => variantIds.includes(id));
           },
-          async readActiveShop() {
+          async readActiveShops() {
             hookCalls.push("readActive");
-            return { present: true, shopId: activeShop, epoch: 0 };
+            return {
+              present: true,
+              activeShops: activeShop === null ? new Map() : new Map([[activeShop, 0]]),
+            };
           },
-          async setActiveShop() {},
+          async setActiveShops() {
+            return false;
+          },
           async findAmbiguousSkus(_tx, _shop, skus) {
             const counts = new Map<string, number>();
             for (const row of primaryAtLockTime) {
@@ -397,9 +430,10 @@ test("a retired variant sharing a SKU does not make the live one ambiguous, and 
   ]);
 });
 
-function purgeHarness(options: { present?: boolean; activeShop?: number | null; affected?: string[] } = {}) {
+function purgeHarness(options: { present?: boolean; activeShops?: readonly number[]; activeShop?: number | null; affected?: string[] } = {}) {
   const { present = true, affected = ["v1", "v2"] } = options;
-  let activeShop = options.activeShop ?? null;
+  const initialIds = options.activeShops ?? (options.activeShop != null ? [options.activeShop] : []);
+  const activeMap = new Map<number, number>(initialIds.map((id) => [id, 1]));
   const steps: string[] = [];
   const wheres: unknown[] = [];
   const tx = {
@@ -434,13 +468,27 @@ function purgeHarness(options: { present?: boolean; activeShop?: number | null; 
     async findAmbiguousSkus() {
       return new Set<string>();
     },
-    async readActiveShop() {
+    async readActiveShops() {
       steps.push("readActive");
-      return { present, shopId: activeShop, epoch: 0 };
+      return { present, activeShops: new Map(activeMap) };
     },
-    async setActiveShop(_tx: unknown, _shop: number, value: number | null) {
-      steps.push(`setActive:${value}`);
-      activeShop = value;
+    async setActiveShops(_tx: unknown, _shop: number, ids: readonly number[]) {
+      steps.push(`setActive:${ids.join(",")}`);
+      const wanted = new Set(ids);
+      let changed = false;
+      for (const existing of [...activeMap.keys()]) {
+        if (!wanted.has(existing)) {
+          activeMap.delete(existing);
+          changed = true;
+        }
+      }
+      for (const id of ids) {
+        if (!activeMap.has(id)) {
+          activeMap.set(id, 1);
+          changed = true;
+        }
+      }
+      return changed;
     },
   };
   const prisma = {
@@ -448,7 +496,15 @@ function purgeHarness(options: { present?: boolean; activeShop?: number | null; 
       return fn(tx);
     },
   } as unknown as PrismaClient;
-  return { steps, wheres, observed, hooks, prisma, activeShop: () => activeShop };
+  return {
+    steps,
+    wheres,
+    observed,
+    hooks,
+    prisma,
+    activeShop: () => ([...activeMap.keys()][0] ?? null),
+    activeShops: () => [...activeMap.keys()],
+  };
 }
 
 test("purgeSecondaryWarehouseStock deletes under the shop lock, locks the rows, and re-observes what it changed", async () => {
@@ -628,6 +684,83 @@ test("a variation id repeated across pages refuses the whole snapshot: nothing i
 
   assert.deepEqual(harness.writes, []);
   assert.deepEqual(harness.hookCalls, ["readActive"], "only the activation was read; no lock, no write");
+});
+
+test("configuring multiple secondary shops keeps all configured shops and purges only unselected ones", async () => {
+  const h = purgeHarness({ activeShops: [1, 2, 3] });
+  const result = await configureSecondaryShops(h.prisma, {
+    primaryShopId: 4_741_464,
+    secondaryShopIds: [2, 3],
+    observedAt: now,
+    hooks: h.hooks,
+  });
+  assert.deepEqual(result, { changed: true, removed: 6 });
+  assert.deepEqual(h.activeShops(), [2, 3]);
+  assert.deepEqual(h.wheres[0], {
+    pancakeWarehouseId: { startsWith: "secondary:" },
+    NOT: {
+      OR: [
+        { pancakeWarehouseId: { startsWith: "secondary:2:" } },
+        { pancakeWarehouseId: { startsWith: "secondary:3:" } },
+      ],
+    },
+  });
+});
+
+test("distinct secondary shops stamp independent watermarks on the same variant", async () => {
+  const watermarks = new Map<string, Date>();
+  const ops: Array<{ shopId: number; at: Date }> = [];
+  const tx = {
+    warehouseStock: {
+      async count() {
+        return 0;
+      },
+      async deleteMany() {
+        return { count: 0 };
+      },
+      async upsert() {
+        return {};
+      },
+    },
+    variantSecondaryStockWatermark: {
+      async findUnique({ where }: { where: { variantId_secondaryShopId: { variantId: string; secondaryShopId: number } } }) {
+        const key = `${where.variantId_secondaryShopId.variantId}:${where.variantId_secondaryShopId.secondaryShopId}`;
+        const observedAt = watermarks.get(key);
+        return observedAt ? { observedAt } : null;
+      },
+      async create({ data }: { data: { variantId: string; secondaryShopId: number; observedAt: Date } }) {
+        watermarks.set(`${data.variantId}:${data.secondaryShopId}`, data.observedAt);
+        ops.push({ shopId: data.secondaryShopId, at: data.observedAt });
+        return {};
+      },
+      async updateMany({ where, data }: { where: { variantId: string; secondaryShopId: number; observedAt: { lte: Date } }; data: { observedAt: Date } }) {
+        const key = `${where.variantId}:${where.secondaryShopId}`;
+        const current = watermarks.get(key);
+        if (current && current.getTime() <= where.observedAt.lte.getTime()) {
+          watermarks.set(key, data.observedAt);
+          ops.push({ shopId: where.secondaryShopId, at: data.observedAt });
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+    },
+  } as unknown as Parameters<typeof writeObservedWarehouseStocks>[0];
+
+  const t10 = new Date("2026-12-02T10:10:00Z");
+  const t05 = new Date("2026-12-02T10:05:00Z");
+  assert.equal(
+    await writeObservedWarehouseStocks(tx, "v1", [{ warehouseId: "wh-1", remainQuantity: 3 }], t10, { kind: "secondary", shopId: 407962350 }),
+    true,
+  );
+  // Earlier read from a DIFFERENT secondary shop must still be accepted
+  assert.equal(
+    await writeObservedWarehouseStocks(tx, "v1", [{ warehouseId: "wh-2", remainQuantity: 4 }], t05, { kind: "secondary", shopId: 920240 }),
+    true,
+  );
+  assert.deepEqual(ops, [
+    { shopId: 407962350, at: t10 },
+    { shopId: 920240, at: t05 },
+  ]);
 });
 
 test("distinct variations that share a SKU are still summed, only a repeated id is refused", async () => {

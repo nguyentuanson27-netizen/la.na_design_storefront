@@ -25,19 +25,18 @@ const SECONDARY_SHOP_TIMEOUT_MS = 3_000;
 
 export function createPancakeOrderSubmissionRuntime(config: PancakeConfig) {
   const client = new PancakeClient({ apiKey: config.apiKey });
-  const secondaryConfig = config.secondaryShop
-    ? {
-        client: new PancakeClient({ apiKey: config.secondaryShop.apiKey, timeoutMs: SECONDARY_SHOP_TIMEOUT_MS }),
-        shopId: config.secondaryShop.shopId,
-        findUnsafeSkus: (primaryShopId: number, entries: readonly { variationId: string; sku: string }[]) =>
-          findUnsafePrimarySkus(prisma, primaryShopId, entries),
-      }
-    : undefined;
+  const findUnsafeSkus = (primaryShopId: number, entries: readonly { variationId: string; sku: string }[]) =>
+    findUnsafePrimarySkus(prisma, primaryShopId, entries);
+  const secondaryConfigs = (config.secondaryShops ?? []).map((secondary) => ({
+    client: new PancakeClient({ apiKey: secondary.apiKey, timeoutMs: SECONDARY_SHOP_TIMEOUT_MS }),
+    shopId: secondary.shopId,
+    findUnsafeSkus,
+  }));
   const gateway = createPancakeOrderGateway(
     client,
     undefined,
     undefined,
-    secondaryConfig,
+    secondaryConfigs,
   );
   // V13: voucher acceptance runs in the write-boundary transaction. It is a settle path, so it never reads the
   // feature flag or the verified-shop list; an order with no bound hold passes through without writing.
