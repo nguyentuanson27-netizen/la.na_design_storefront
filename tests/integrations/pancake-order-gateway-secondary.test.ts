@@ -181,3 +181,116 @@ test("order gateway falls back to primary stock when secondary shop query fails 
   assert.equal(variations[0]!.sellableStock, 2);
   assert.equal(variations[0]!.secondarySellableStock, undefined);
 });
+
+test("order gateway aggregates live sellable stock across multiple secondary shops", async () => {
+  const primaryClient: TestGatewayClient = {
+    async getJson() {
+      return {
+        success: true,
+        page_number: 1,
+        page_size: 100,
+        total_entries: 1,
+        total_pages: 1,
+        data: [
+          {
+            id: "variation-pri-1",
+            product_id: "prod-1",
+            display_id: "SVD468-AO-XL",
+            barcode: "BC-1",
+            fields: [],
+            images: [],
+            is_hidden: false,
+            is_locked: false,
+            retail_price: 500_000,
+            retail_price_after_discount: 450_000,
+            product: { id: "prod-1", name: "Áo SVD468" },
+            variations_warehouses: [{ warehouse_id: "wh_pri_1", remain_quantity: 1 }],
+          },
+        ],
+      };
+    },
+    async postJson() {
+      throw new Error("not used");
+    },
+  };
+
+  const shop2Client: TestGatewayClient = {
+    async getJson(endpoint) {
+      assert.equal(endpoint, "/shops/407962350/products/variations");
+      return {
+        success: true,
+        page_number: 1,
+        page_size: 30,
+        total_entries: 1,
+        total_pages: 1,
+        data: [
+          {
+            id: "sec-var-2",
+            product_id: "sec-prod-2",
+            display_id: "SVD468-AO-XL",
+            barcode: "BC-2",
+            fields: [],
+            images: [],
+            is_hidden: false,
+            is_locked: false,
+            retail_price: 600_000,
+            retail_price_after_discount: 600_000,
+            product: { id: "sec-prod-2", name: "Other" },
+            variations_warehouses: [{ warehouse_id: "wh_sec_2", remain_quantity: 4 }],
+          },
+        ],
+      };
+    },
+    async postJson() {
+      throw new Error("not used");
+    },
+  };
+
+  const shop3Client: TestGatewayClient = {
+    async getJson(endpoint) {
+      assert.equal(endpoint, "/shops/920240/products/variations");
+      return {
+        success: true,
+        page_number: 1,
+        page_size: 30,
+        total_entries: 1,
+        total_pages: 1,
+        data: [
+          {
+            id: "sec-var-3",
+            product_id: "sec-prod-3",
+            display_id: "SVD468-AO-XL",
+            barcode: "BC-3",
+            fields: [],
+            images: [],
+            is_hidden: false,
+            is_locked: false,
+            retail_price: 700_000,
+            retail_price_after_discount: 700_000,
+            product: { id: "sec-prod-3", name: "Other 3" },
+            variations_warehouses: [{ warehouse_id: "wh_sec_3", remain_quantity: 6 }],
+          },
+        ],
+      };
+    },
+    async postJson() {
+      throw new Error("not used");
+    },
+  };
+
+  const gateway = createPancakeOrderGateway(
+    primaryClient,
+    undefined,
+    undefined,
+    [
+      { client: shop2Client, shopId: 407_962_350 },
+      { client: shop3Client, shopId: 920_240 },
+    ],
+  );
+
+  const variations = await gateway.fetchVariations(4_741_464, ["variation-pri-1"]);
+  assert.equal(variations.length, 1);
+  assert.equal(variations[0]!.primarySellableStock, 1);
+  assert.equal(variations[0]!.secondarySellableStock, 10);
+  assert.equal(variations[0]!.sellableStock, 11);
+});

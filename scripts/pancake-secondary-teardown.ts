@@ -11,14 +11,14 @@
 export {};
 
 async function main(): Promise<void> {
-  const [{ readPancakeShopId }, { configureSecondaryShop }, { prisma }] = await Promise.all([
+  const [{ readPancakeShopId }, { configureSecondaryShops }, { prisma }] = await Promise.all([
     import("../src/integrations/pancake/config.ts"),
     import("../src/commerce/secondary-inventory-sync.ts"),
     import("../src/db/prisma.ts"),
   ]);
   try {
     const primaryShopId = readPancakeShopId(process.env);
-    const { removed } = await configureSecondaryShop(prisma, { primaryShopId, secondaryShopId: null });
+    const { removed } = await configureSecondaryShops(prisma, { primaryShopId, secondaryShopIds: [] });
     console.log(`secondary stock removed: ${removed} warehouse rows`);
   } catch {
     console.error("secondary stock teardown failed");

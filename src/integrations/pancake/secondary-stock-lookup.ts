@@ -1,6 +1,7 @@
 import {
   parsePancakeCatalogVariations,
   type PancakeCatalogVariation,
+  type PancakeCatalogWarehouseStock,
 } from "./catalog-contract.ts";
 import { normalizeSku } from "./sku.ts";
 
@@ -109,24 +110,28 @@ async function lookupSecondarySku(
 export const SECONDARY_ENRICHMENT_DEADLINE_MS = 4_000;
 
 /**
- * Adds the secondary shop's live sellable stock, matched by SKU, onto primary-shop variations.
+ * Adds the live sellable stock of every configured secondary shop, matched by SKU, onto
+ * primary-shop variations.
  *
  * Identity, price and visibility stay the primary shop's: only the stock figures change. The result
  * is always at least as safe as the primary figure alone — any lookup that fails, is inconclusive or
- * is still running when the deadline passes leaves its variation exactly as the primary shop
- * reported it.
+ * is still running when the deadline passes contributes nothing, while conclusive shops add up.
  *
  * `warn` receives fixed text and counts only, never a Pancake payload, SKU or credential.
  */
-export async function addSecondaryShopStock(
+export async function addSecondaryShopsStock(
   variations: readonly PancakeCatalogVariation[],
-  secondary: SecondaryShopGatewayConfig,
+  secondaries: readonly SecondaryShopGatewayConfig[],
   {
     primaryShopId,
     deadlineMs = SECONDARY_ENRICHMENT_DEADLINE_MS,
     warn = (message) => console.warn(message),
   }: { primaryShopId: number; deadlineMs?: number; warn?: (message: string) => void },
 ): Promise<PancakeCatalogVariation[]> {
+  if (secondaries.length === 0 || variations.length === 0) {
+    return [...variations];
+  }
+
   // One budget for everything below, the SKU safety check included: a guard that hangs must not hold
   // the buyer any longer than a slow secondary shop would.
   let expired = false;
@@ -154,12 +159,14 @@ export async function addSecondaryShopStock(
   const unsafe = new Set<string>();
   for (const [sku, ids] of variationIdsBySku) if (ids.size > 1) unsafe.add(sku);
 
-  if (secondary.findUnsafeSkus) {
+  const findUnsafeSkus = secondaries.find((secondary) => secondary.findUnsafeSkus)?.findUnsafeSkus;
+  if (findUnsafeSkus) {
     // Not concluded in time (or failed) means nothing is known about which SKUs are safe: no lookup
     // is started and every variation keeps its primary figure.
-    const guard = secondary
-      .findUnsafeSkus(primaryShopId, entries)
-      .then((skus) => ({ skus }), () => "failed" as const);
+    const guard = findUnsafeSkus(primaryShopId, entries).then(
+      (skus) => ({ skus }),
+      () => "failed" as const,
+    );
     const verdict = await Promise.race([guard, deadline]);
     if (verdict === "expired" || verdict === "failed") {
       finish();
@@ -173,38 +180,51 @@ export async function addSecondaryShopStock(
     for (const sku of verdict.skus) unsafe.add(sku);
   }
 
-  // Each answered lookup writes into `results`; a variation nobody answered for keeps its primary
-  // figure. Once the deadline passes nothing more is started and nothing more is accepted.
-  const results: PancakeCatalogVariation[] = [...variations];
+  const eligibleVariations: Array<{ index: number; variation: PancakeCatalogVariation; displayId: string; sku: string }> = [];
+  for (let index = 0; index < variations.length; index += 1) {
+    const variation = variations[index]!;
+    const sku = normalizeSku(variation.displayId);
+    if (!sku || variation.displayId === null || variation.displayId === undefined) continue;
+    if (unsafe.has(sku)) continue;
+    eligibleVariations.push({ index, variation, displayId: variation.displayId, sku });
+  }
+
+  const lookupPairs = eligibleVariations.flatMap((item) =>
+    secondaries.map((secondary) => ({ ...item, secondary })),
+  );
+
+  const accumulated = new Map<
+    number,
+    { warehouseStocks: PancakeCatalogWarehouseStock[]; secondarySellableStock: number }
+  >();
   let conclusive = 0;
+
   const work = mapWithConcurrency(
-    variations,
+    lookupPairs,
     SECONDARY_LOOKUP_CONCURRENCY,
-    async (variation, index) => {
-      const sku = normalizeSku(variation.displayId);
-      if (!sku || variation.displayId === null || variation.displayId === undefined) return;
-      if (unsafe.has(sku)) return;
-      const outcome = await lookupSecondarySku(secondary, variation.displayId, sku, () => expired);
+    async (pair) => {
+      const outcome = await lookupSecondarySku(
+        pair.secondary,
+        pair.displayId,
+        pair.sku,
+        () => expired,
+      );
       if (expired || outcome.kind === "failed") return;
       conclusive += 1;
       if (outcome.kind === "none") return;
 
-      // Several exact matches are the same article held in several secondary rows: their stock adds.
-      const secondarySellableStock = outcome.matches.reduce(
+      // Several exact matches inside one shop, or matches across distinct shops, add up.
+      const shopSellable = outcome.matches.reduce(
         (total, match) => total + match.sellableStock,
         0,
       );
-      const primarySellableStock = variation.sellableStock;
-      results[index] = {
-        ...variation,
-        warehouseStocks: [
-          ...variation.warehouseStocks,
-          ...outcome.matches.flatMap((match) => match.warehouseStocks),
-        ],
-        sellableStock: primarySellableStock + secondarySellableStock,
-        primarySellableStock,
-        secondarySellableStock,
+      const entry = accumulated.get(pair.index) ?? {
+        warehouseStocks: [],
+        secondarySellableStock: 0,
       };
+      entry.warehouseStocks.push(...outcome.matches.flatMap((match) => match.warehouseStocks));
+      entry.secondarySellableStock += shopSellable;
+      accumulated.set(pair.index, entry);
     },
     () => expired,
   );
@@ -212,18 +232,35 @@ export async function addSecondaryShopStock(
   await Promise.race([work, deadline]);
   finish();
 
-  // Lookups that never started count as unanswered too, so the figure is every eligible variation
+  const results: PancakeCatalogVariation[] = [...variations];
+  for (const [index, added] of accumulated) {
+    const variation = variations[index]!;
+    const primarySellableStock = variation.sellableStock;
+    results[index] = {
+      ...variation,
+      warehouseStocks: [...variation.warehouseStocks, ...added.warehouseStocks],
+      sellableStock: primarySellableStock + added.secondarySellableStock,
+      primarySellableStock,
+      secondarySellableStock: added.secondarySellableStock,
+    };
+  }
+
+  // Lookups that never started count as unanswered too, so the figure is every eligible lookup pair
   // minus those that got a conclusive answer in time.
-  const eligible = variations.filter((variation) => {
-    const sku = normalizeSku(variation.displayId);
-    return sku !== null && !unsafe.has(sku);
-  }).length;
-  const unanswered = eligible - conclusive;
+  const unanswered = lookupPairs.length - conclusive;
   if (unanswered > 0) {
     warn(
-      `Secondary Pancake stock lookup was inconclusive for ${unanswered} of ${eligible} variation(s)` +
+      `Secondary Pancake stock lookup was inconclusive for ${unanswered} of ${lookupPairs.length} lookup(s)` +
         ` (failed, unreadable or past the ${deadlineMs} ms deadline)`,
     );
   }
   return results;
+}
+
+export async function addSecondaryShopStock(
+  variations: readonly PancakeCatalogVariation[],
+  secondary: SecondaryShopGatewayConfig,
+  options: { primaryShopId: number; deadlineMs?: number; warn?: (message: string) => void },
+): Promise<PancakeCatalogVariation[]> {
+  return addSecondaryShopsStock(variations, [secondary], options);
 }

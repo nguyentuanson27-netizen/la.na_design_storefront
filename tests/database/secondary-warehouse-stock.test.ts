@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { createCatalogMirrorRepository } from "../../src/commerce/catalog-mirror-repository.ts";
 import {
   configureSecondaryShop,
+  configureSecondaryShops,
   purgeSecondaryWarehouseStock,
   syncSecondaryShopInventory,
 } from "../../src/commerce/secondary-inventory-sync.ts";
@@ -88,12 +89,10 @@ function secondaryClient(rows: Array<{ displayId: string; stocks: Array<[string,
   };
 }
 
-/** What the runtime does before any secondary sync: the shop is stored as the configured one. */
-async function activate(shopId = secondaryShopId) {
-  await prisma.catalogSyncState.updateMany({
-    where: { pancakeShopId: primaryShopId },
-    data: { secondaryShopId: shopId },
-  });
+/** What the runtime does before any secondary sync: the shop(s) are stored as configured. */
+async function activate(shopId: number | readonly number[] = secondaryShopId) {
+  const secondaryShopIds = Array.isArray(shopId) ? shopId : [shopId];
+  await configureSecondaryShops(prisma, { primaryShopId, secondaryShopIds });
 }
 
 async function syncSecondary(
@@ -909,7 +908,21 @@ test("a live read the mirror disagrees with is unsafe: renamed, unknown or retir
 // ---------------------------------------------------------------------------------------------
 
 async function activeShop() {
-  return (await prisma.catalogSyncState.findUniqueOrThrow({ where: { pancakeShopId: primaryShopId } })).secondaryShopId;
+  const rows = await prisma.secondaryCatalogSyncShop.findMany({
+    where: { primaryShopId, isActive: true },
+    orderBy: { secondaryShopId: "asc" },
+    select: { secondaryShopId: true },
+  });
+  return rows[0]?.secondaryShopId ?? null;
+}
+
+async function activeShops() {
+  const rows = await prisma.secondaryCatalogSyncShop.findMany({
+    where: { primaryShopId, isActive: true },
+    orderBy: { secondaryShopId: "asc" },
+    select: { secondaryShopId: true },
+  });
+  return rows.map((row) => row.secondaryShopId);
 }
 
 async function seedPrimary() {
@@ -1330,4 +1343,59 @@ test("the rollback teardown refuses to run without a valid PANCAKE_SHOP_ID", () 
   });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /teardown failed/);
+});
+
+test("multiple active secondary shops contribute independently and deactivating one preserves the rest", async () => {
+  const thirdSecondaryShopId = 920_241;
+  await seedPrimary();
+  await activate([secondaryShopId, otherSecondaryShopId, thirdSecondaryShopId]);
+  assert.deepEqual(await activeShops(), [secondaryShopId, otherSecondaryShopId, thirdSecondaryShopId]);
+
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 3]] }]),
+    prisma,
+    clock: () => t(10),
+    warn: () => undefined,
+  });
+  // Second shop read started earlier than first shop's read: independent per-shop watermark still accepts it.
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s2", 4]] }]),
+    prisma,
+    clock: () => t(8),
+    warn: () => undefined,
+  });
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: thirdSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s3", 5]] }]),
+    prisma,
+    clock: () => t(12),
+    warn: () => undefined,
+  });
+
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 3],
+    ["secondary:920240:wh-s2", 4],
+    ["secondary:920241:wh-s3", 5],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 13);
+
+  const removed = await configureSecondaryShops(prisma, {
+    primaryShopId,
+    secondaryShopIds: [secondaryShopId, thirdSecondaryShopId],
+    observedAt: t(20),
+  });
+  assert.deepEqual(removed, { changed: true, removed: 1 });
+  assert.deepEqual(await activeShops(), [secondaryShopId, thirdSecondaryShopId]);
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 3],
+    ["secondary:920241:wh-s3", 5],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 9);
 });

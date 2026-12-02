@@ -1,5 +1,5 @@
 import type { PancakeCatalogVariation } from "./catalog-contract.ts";
-import { addSecondaryShopStock, type SecondaryShopGatewayConfig } from "./secondary-stock-lookup.ts";
+import { addSecondaryShopsStock, type SecondaryShopGatewayConfig } from "./secondary-stock-lookup.ts";
 import { fetchAllPancakeCatalogVariations } from "./catalog-pages.ts";
 import {
   fetchPancakeVariationsByIds,
@@ -61,8 +61,13 @@ export function createPancakeOrderGateway(
   client: PancakeOrderGatewayClient,
   fetchCompleteCatalog: FetchCompleteCatalog = fetchAllPancakeCatalogVariations,
   fetchVariationsByIds: FetchVariationsByIds = fetchPancakeVariationsByIds,
-  secondaryShop?: SecondaryShopGatewayConfig,
+  secondaryShops?: SecondaryShopGatewayConfig | readonly SecondaryShopGatewayConfig[],
 ) {
+  const configuredSecondaryShops = Array.isArray(secondaryShops)
+    ? secondaryShops
+    : secondaryShops
+      ? [secondaryShops]
+      : [];
   return {
     async fetchCompleteCatalog(shopId: number): Promise<readonly PancakeCatalogVariation[]> {
       return fetchCompleteCatalog({ client, shopId: requireShopId(shopId) });
@@ -105,11 +110,13 @@ export function createPancakeOrderGateway(
         primaryVariations = catalog.filter((variation) => wanted.has(variation.id));
       }
 
-      if (!secondaryShop) {
+      if (configuredSecondaryShops.length === 0) {
         return primaryVariations;
       }
 
-      return addSecondaryShopStock(primaryVariations, secondaryShop, { primaryShopId: checkedShopId });
+      return addSecondaryShopsStock(primaryVariations, configuredSecondaryShops, {
+        primaryShopId: checkedShopId,
+      });
     },
 
     /**

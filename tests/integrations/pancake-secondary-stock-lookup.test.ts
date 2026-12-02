@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { PancakeCatalogVariation } from "../../src/integrations/pancake/catalog-contract.ts";
 import {
+  addSecondaryShopsStock,
   addSecondaryShopStock,
   SECONDARY_LOOKUP_CONCURRENCY,
   SECONDARY_LOOKUP_MAX_PAGES,
@@ -499,4 +500,58 @@ test("the guard and the lookups share one budget, not one each", async () => {
     { primaryShopId, deadlineMs: 80, warn: () => undefined },
   );
   assert.equal(result!.sellableStock, 1, "50 ms of guard leave too little of the 80 ms for a 60 ms lookup");
+});
+
+test("addSecondaryShopsStock aggregates stock across 3 secondary shops and keeps healthy shops when one fails", async () => {
+  let guardCalls = 0;
+  const warnings: string[] = [];
+  const results = await addSecondaryShopsStock(
+    [primary("p1", "SKU-1", 2), primary("p2", "SKU-2", 0)],
+    [
+      {
+        shopId: 101,
+        findUnsafeSkus: async () => {
+          guardCalls += 1;
+          return new Set<string>();
+        },
+        client: {
+          async getJson(_ep, query) {
+            return query?.search === "SKU-1"
+              ? page([secondaryRow("s1", "SKU-1", 3, "wh_101")])
+              : page([secondaryRow("s2", "SKU-2", 4, "wh_101")]);
+          },
+        },
+      },
+      {
+        shopId: 102,
+        client: {
+          async getJson(_ep, query) {
+            if (query?.search === "SKU-2") throw new Error("shop 102 timeout");
+            return page([secondaryRow("s3", "SKU-1", 5, "wh_102")]);
+          },
+        },
+      },
+      {
+        shopId: 103,
+        client: {
+          async getJson(_ep, query) {
+            return query?.search === "SKU-1"
+              ? page([secondaryRow("s4", "SKU-1", 1, "wh_103")])
+              : page([]);
+          },
+        },
+      },
+    ],
+    { primaryShopId, warn: (m) => warnings.push(m) },
+  );
+
+  assert.equal(guardCalls, 1, "uniqueness guard runs once for all secondary shops");
+  assert.equal(results[0]!.primarySellableStock, 2);
+  assert.equal(results[0]!.secondarySellableStock, 9);
+  assert.equal(results[0]!.sellableStock, 11);
+  assert.equal(results[1]!.primarySellableStock, 0);
+  assert.equal(results[1]!.secondarySellableStock, 4);
+  assert.equal(results[1]!.sellableStock, 4);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /1 of 6 lookup/);
 });
