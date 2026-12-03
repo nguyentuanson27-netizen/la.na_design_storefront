@@ -36,6 +36,7 @@ export async function syncConfiguredPancakeCatalog({
     syncCatalog?: typeof syncPancakeCatalog;
     configureSecondary?: typeof configureSecondaryShops;
     withdrawSecondary?: typeof configureSecondaryShops;
+    purgeStaleSecondary?: typeof purgeSecondaryWarehouseStock;
   }>;
 } = {}) {
   const config = readPancakeConfig();
@@ -44,6 +45,7 @@ export async function syncConfiguredPancakeCatalog({
   const syncCatalog = seams.syncCatalog ?? syncPancakeCatalog;
   const configureSecondary = seams.configureSecondary ?? configureSecondaryShops;
   const withdrawSecondary = seams.withdrawSecondary ?? configureSecondaryShops;
+  const purgeStaleSecondary = seams.purgeStaleSecondary ?? purgeSecondaryWarehouseStock;
 
   // Before the primary read, and whatever it turns out to do: what the configuration says about the
   // secondary shop (off, or another shop) is applied from the database alone. A primary outage must
@@ -65,7 +67,7 @@ export async function syncConfiguredPancakeCatalog({
     console.error("Secondary Pancake shop configuration could not be applied; this sync cycle will be reported as failed");
     await withdrawAllSecondaryStock(config, withdrawSecondary, clock);
   }
-  await dropStaleSecondaryStock(config, clock);
+  await dropStaleSecondaryStock(config, clock, purgeStaleSecondary);
 
   const result = await syncCatalog({
     client,
@@ -135,23 +137,34 @@ async function withdrawAllSecondaryStock(
 
 /**
  * Drops each configured secondary shop's stock once its sync has been failing for too long. Best-effort
- * and never throws: unlike the configuration it only limits how stale a figure can get.
+ * and never throws: unlike the configuration it only limits how stale a figure can get, and a purge
+ * failure on one secondary shop must not block purging the remaining shops.
  */
-async function dropStaleSecondaryStock(
+export async function dropStaleSecondaryStock(
   config: ReturnType<typeof readPancakeConfig>,
   clock?: () => Date,
+  purgeSecondary: typeof purgeSecondaryWarehouseStock = purgeSecondaryWarehouseStock,
 ): Promise<void> {
   const secondaryShops = config.secondaryShops ?? [];
   if (secondaryShops.length === 0) return;
+
+  let now: Date;
+  let syncedBefore: Date;
   try {
-    const now = clock ? clock() : new Date();
+    now = clock ? clock() : new Date();
     const maxAgeMs =
       SECONDARY_STOCK_MAX_AGE_INTERVALS *
       parseCatalogSyncIntervalSeconds(process.env.CATALOG_SYNC_INTERVAL_SECONDS) *
       1000;
-    const syncedBefore = new Date(now.getTime() - maxAgeMs);
-    for (const secondary of secondaryShops) {
-      const removedStale = await purgeSecondaryWarehouseStock(prisma, {
+    syncedBefore = new Date(now.getTime() - maxAgeMs);
+  } catch {
+    console.error("Stale secondary stock could not be dropped");
+    return;
+  }
+
+  for (const secondary of secondaryShops) {
+    try {
+      const removedStale = await purgeSecondary(prisma, {
         primaryShopId: config.shopId,
         shopId: secondary.shopId,
         syncedBefore,
@@ -160,9 +173,9 @@ async function dropStaleSecondaryStock(
       if (removedStale > 0) {
         console.error(`Dropped ${removedStale} stale secondary warehouse stock row(s): secondary sync is failing`);
       }
+    } catch {
+      console.error("Stale secondary stock could not be dropped");
     }
-  } catch {
-    console.error("Stale secondary stock could not be dropped");
   }
 }
 
