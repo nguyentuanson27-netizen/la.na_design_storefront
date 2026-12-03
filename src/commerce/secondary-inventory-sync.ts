@@ -1,6 +1,5 @@
-import { Prisma, type PrismaClient } from "../generated/prisma/client.ts";
+import type { PrismaClient } from "../generated/prisma/client.ts";
 import { fetchAllPancakeCatalogVariations } from "../integrations/pancake/catalog-pages.ts";
-import type { PancakeCatalogWarehouseStock } from "../integrations/pancake/catalog-contract.ts";
 import { normalizeSku } from "../integrations/pancake/sku.ts";
 import {
   observeStoredStockAvailability,
@@ -31,17 +30,17 @@ export type SecondaryInventorySyncHooks = {
     variantIds: readonly string[],
   ): Promise<ReadonlyArray<{ id: string; pancakeDisplayId: string | null; isPresent: boolean }>>;
   /**
-   * The secondary shop the deployment is configured with, as stored under the shop's catalog-sync
-   * lock; `present: false` when the shop has no catalog state yet (nothing has been synced). `epoch`
-   * counts the changes of that value: a sync is bound to the activation it started in, which the
-   * shop id alone cannot tell apart (A -> B -> A).
+   * The secondary shops the deployment is configured with, as stored under the primary shop's
+   * catalog-sync lock; `present: false` when the shop has no catalog state yet (nothing has been synced).
+   * Each active shop carries its own `epoch` so cycling one shop (`A -> off -> A`) blocks an earlier
+   * worker for `A` without disturbing other active secondary shops.
    */
-  readActiveShop(
+  readActiveShops(
     tx: SyncTransaction,
     shopId: number,
-  ): Promise<Readonly<{ present: boolean; shopId: number | null; epoch: number }>>;
-  /** Stores the configured shop and advances the epoch; called only when the value actually changes. */
-  setActiveShop(tx: SyncTransaction, shopId: number, activeShopId: number | null): Promise<void>;
+  ): Promise<Readonly<{ present: boolean; activeShops: ReadonlyMap<number, number> }>>;
+  /** Synchronizes the active secondary shop set and advances epochs for newly activated shops. */
+  setActiveShops(tx: SyncTransaction, shopId: number, activeShopIds: readonly number[]): Promise<boolean>;
   /** Of the normalized SKUs, those more than one present primary variant carries (read under the lock). */
   findAmbiguousSkus(
     tx: SyncTransaction,
@@ -64,18 +63,71 @@ const DEFAULT_HOOKS: SecondaryInventorySyncHooks = {
       orderBy: { id: "asc" },
     }),
   findAmbiguousSkus: (tx, primaryShopId, skus) => findAmbiguousPrimarySkus(tx, primaryShopId, skus),
-  async readActiveShop(tx, shopId) {
+  async readActiveShops(tx, shopId) {
     const row = await tx.catalogSyncState.findUnique({
       where: { pancakeShopId: shopId },
-      select: { secondaryShopId: true, secondaryEpoch: true },
+      select: {
+        pancakeShopId: true,
+        secondaryShops: {
+          where: { isActive: true },
+          select: { secondaryShopId: true, epoch: true },
+        },
+      },
     });
-    return { present: row !== null, shopId: row?.secondaryShopId ?? null, epoch: row?.secondaryEpoch ?? 0 };
+    return {
+      present: row !== null,
+      activeShops: new Map(
+        (row?.secondaryShops ?? []).map((entry) => [entry.secondaryShopId, entry.epoch]),
+      ),
+    };
   },
-  async setActiveShop(tx, shopId, activeShopId) {
-    await tx.catalogSyncState.updateMany({
-      where: { pancakeShopId: shopId },
-      data: { secondaryShopId: activeShopId, secondaryEpoch: { increment: 1 } },
+  async setActiveShops(tx, shopId, activeShopIds) {
+    const wantedIds = [...new Set(activeShopIds)];
+    const wantedSet = new Set(wantedIds);
+    const existing = await tx.secondaryCatalogSyncShop.findMany({
+      where: { primaryShopId: shopId },
+      select: { secondaryShopId: true, isActive: true },
     });
+    const byShopId = new Map(existing.map((entry) => [entry.secondaryShopId, entry.isActive]));
+
+    let changed = false;
+    const toDeactivate = existing
+      .filter((entry) => entry.isActive && !wantedSet.has(entry.secondaryShopId))
+      .map((entry) => entry.secondaryShopId);
+    if (toDeactivate.length > 0) {
+      changed = true;
+      await tx.secondaryCatalogSyncShop.updateMany({
+        where: { primaryShopId: shopId, secondaryShopId: { in: toDeactivate } },
+        data: { isActive: false },
+      });
+    }
+
+    for (const secondaryShopId of wantedIds) {
+      const currentActive = byShopId.get(secondaryShopId);
+      if (currentActive === true) continue;
+      changed = true;
+      if (currentActive === false) {
+        await tx.secondaryCatalogSyncShop.update({
+          where: { primaryShopId_secondaryShopId: { primaryShopId: shopId, secondaryShopId } },
+          data: { isActive: true, epoch: { increment: 1 } },
+        });
+      } else {
+        await tx.secondaryCatalogSyncShop.create({
+          data: { primaryShopId: shopId, secondaryShopId, isActive: true, epoch: 1 },
+        });
+      }
+    }
+
+    if (changed) {
+      await tx.catalogSyncState.updateMany({
+        where: { pancakeShopId: shopId },
+        data: {
+          secondaryShopId: wantedIds.length === 1 ? wantedIds[0]! : null,
+          secondaryEpoch: { increment: 1 },
+        },
+      });
+    }
+    return changed;
   },
   observeAvailability: observeStoredStockAvailability,
 };
@@ -131,10 +183,11 @@ export async function syncSecondaryShopInventory({
   const observedAt = clock();
 
   // The activation this sync belongs to, taken before anything is read from the secondary shop. Every
-  // chunk below writes only while it is still the current one, which also rules out a read of A that
-  // outlived an A -> B -> A change of configuration.
-  const started = await hooks.readActiveShop(prisma as unknown as SyncTransaction, primaryShopId);
-  if (started.shopId !== secondaryShopId) {
+  // chunk below writes only while it is still active at the same epoch, which also rules out a read of A
+  // that outlived an A -> off -> A change of configuration.
+  const started = await hooks.readActiveShops(prisma as unknown as SyncTransaction, primaryShopId);
+  const startedEpoch = started.activeShops.get(secondaryShopId);
+  if (startedEpoch === undefined) {
     warn("Secondary Pancake inventory sync discarded: this is no longer the configured secondary shop");
     return {
       secondaryShopId,
@@ -217,11 +270,10 @@ export async function syncSecondaryShopInventory({
         // The shop's catalog-sync lock serializes this with the primary sync and the admin policy
         // writes that decide a preorder variant's availability cycle.
         await hooks.acquireLock(tx, primaryShopId);
-        // Under the lock, the shop the deployment is configured with must be this one. A worker
-        // started under an earlier configuration (feature off, shop replaced) finds another value
-        // here and writes nothing, whether or not it had anything stored and whenever it began.
-        const active = await hooks.readActiveShop(tx, primaryShopId);
-        if (active.shopId !== secondaryShopId || active.epoch !== started.epoch) {
+        // Under the lock, this secondary shop must still be active at the same epoch. A worker
+        // started under an earlier activation finds it inactive or rotated here and writes nothing.
+        const active = await hooks.readActiveShops(tx, primaryShopId);
+        if (active.activeShops.get(secondaryShopId) !== startedEpoch) {
           discarded = true;
           return;
         }
@@ -319,6 +371,7 @@ export class SecondaryConfigurationError extends Error {
 type PurgeOptions = {
   primaryShopId: number;
   exceptShopId?: number;
+  exceptShopIds?: readonly number[];
   shopId?: number;
   syncedBefore?: Date;
   observedAt?: Date;
@@ -332,16 +385,41 @@ type PurgeOptions = {
  */
 async function purgeWithinTransaction(
   tx: SyncTransaction,
-  { primaryShopId, exceptShopId, shopId, syncedBefore, observedAt = new Date(), hooks = DEFAULT_HOOKS }: PurgeOptions,
+  {
+    primaryShopId,
+    exceptShopId,
+    exceptShopIds,
+    shopId,
+    syncedBefore,
+    observedAt = new Date(),
+    hooks = DEFAULT_HOOKS,
+  }: PurgeOptions,
 ): Promise<number> {
+  const excludedShopIds = [
+    ...new Set([
+      ...(exceptShopId === undefined ? [] : [exceptShopId]),
+      ...(exceptShopIds ?? []),
+    ]),
+  ];
+  const exclusionFilter =
+    excludedShopIds.length === 0
+      ? {}
+      : excludedShopIds.length === 1
+        ? { NOT: { pancakeWarehouseId: { startsWith: secondaryShopKeyPrefix(excludedShopIds[0]!) } } }
+        : {
+            NOT: {
+              OR: excludedShopIds.map((id) => ({
+                pancakeWarehouseId: { startsWith: secondaryShopKeyPrefix(id) },
+              })),
+            },
+          };
+
   const where = {
     pancakeWarehouseId: {
       startsWith:
         shopId === undefined ? SECONDARY_WAREHOUSE_KEY_PREFIX : secondaryShopKeyPrefix(shopId),
     },
-    ...(exceptShopId === undefined
-      ? {}
-      : { NOT: { pancakeWarehouseId: { startsWith: secondaryShopKeyPrefix(exceptShopId) } } }),
+    ...exclusionFilter,
     ...(syncedBefore === undefined ? {} : { syncedAt: { lt: syncedBefore } }),
   };
 
@@ -389,16 +467,50 @@ export async function purgeSecondaryWarehouseStock(
 }
 
 /**
- * Makes `secondaryShopId` (null: none) the secondary shop the deployment is configured with, and
+ * Makes `secondaryShopIds` (`[]`: none) the active set of secondary shops for `primaryShopId`, and
  * removes whatever stock belongs to any other, in one transaction under the shop's catalog-sync lock.
- *
- * The stored value is what lets a worker started under an earlier configuration be refused: its
- * chunk takes the same lock and writes only while its own shop is the stored one. That holds even if
- * the earlier shop never stored anything, which is where a timestamp could not help. It depends on
- * nothing outside the database, so it can (and should) run whether or not the primary catalog read
- * succeeds. Before the first catalog sync there is no state row to store it in, and nothing to
- * remove: the call does nothing, and is repeated once the row exists.
  */
+export async function configureSecondaryShops(
+  prisma: Pick<PrismaClient, "$transaction">,
+  {
+    primaryShopId,
+    secondaryShopIds,
+    observedAt = new Date(),
+    hooks = DEFAULT_HOOKS,
+  }: {
+    primaryShopId: number;
+    secondaryShopIds: readonly number[];
+    observedAt?: Date;
+    hooks?: SecondaryInventorySyncHooks;
+  },
+): Promise<{ changed: boolean; removed: number }> {
+  const uniqueIds = [...new Set(secondaryShopIds)];
+  return prisma.$transaction(
+    async (tx) => {
+      await hooks.acquireLock(tx, primaryShopId);
+      const state = await hooks.readActiveShops(tx, primaryShopId);
+      if (!state.present) return { changed: false, removed: 0 };
+
+      const sameSet =
+        state.activeShops.size === uniqueIds.length &&
+        uniqueIds.every((id) => state.activeShops.has(id));
+      const changed = sameSet
+        ? false
+        : await hooks.setActiveShops(tx, primaryShopId, uniqueIds);
+      // Anything that does not belong to the configured secondary shops goes. In a steady state
+      // this finds nothing and costs one query.
+      const removed = await purgeWithinTransaction(tx, {
+        primaryShopId,
+        ...(uniqueIds.length === 0 ? {} : { exceptShopIds: uniqueIds }),
+        observedAt,
+        hooks,
+      });
+      return { changed, removed };
+    },
+    { timeout: CATALOG_SYNC_LOCK_WAITER_TIMEOUT_MS },
+  );
+}
+
 export async function configureSecondaryShop(
   prisma: Pick<PrismaClient, "$transaction">,
   {
@@ -413,24 +525,10 @@ export async function configureSecondaryShop(
     hooks?: SecondaryInventorySyncHooks;
   },
 ): Promise<{ changed: boolean; removed: number }> {
-  return prisma.$transaction(
-    async (tx) => {
-      await hooks.acquireLock(tx, primaryShopId);
-      const state = await hooks.readActiveShop(tx, primaryShopId);
-      if (!state.present) return { changed: false, removed: 0 };
-
-      const changed = state.shopId !== secondaryShopId;
-      if (changed) await hooks.setActiveShop(tx, primaryShopId, secondaryShopId);
-      // Anything that does not belong to the configured shop goes. In a steady state this finds
-      // nothing and costs one query.
-      const removed = await purgeWithinTransaction(tx, {
-        primaryShopId,
-        ...(secondaryShopId === null ? {} : { exceptShopId: secondaryShopId }),
-        observedAt,
-        hooks,
-      });
-      return { changed, removed };
-    },
-    { timeout: CATALOG_SYNC_LOCK_WAITER_TIMEOUT_MS },
-  );
+  return configureSecondaryShops(prisma, {
+    primaryShopId,
+    secondaryShopIds: secondaryShopId === null ? [] : [secondaryShopId],
+    observedAt,
+    hooks,
+  });
 }

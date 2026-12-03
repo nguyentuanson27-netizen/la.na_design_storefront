@@ -6,6 +6,7 @@ import {
   readPancakeConfig,
   readPancakeOrderSourceId,
   readPancakeSecondaryShopConfig,
+  readPancakeSecondaryShopsConfig,
   readPancakeShopId,
 } from "../../src/integrations/pancake/config.ts";
 
@@ -127,11 +128,93 @@ test("reads optional secondary Pancake shop configuration and fails closed when 
     {
       apiKey: "primary-key",
       shopId: 4741464,
-      secondaryShop: {
-        apiKey: "sec-key",
-        shopId: 407962350,
-      },
+      secondaryShops: [
+        {
+          apiKey: "sec-key",
+          shopId: 407962350,
+        },
+      ],
     },
+  );
+});
+
+test("reads a list of multiple secondary Pancake shops and fails closed on malformed or duplicate entries", () => {
+  assert.deepEqual(readPancakeSecondaryShopsConfig({}), []);
+  assert.deepEqual(readPancakeSecondaryShopsConfig({ PANCAKE_SECONDARY_SHOPS: "  " }), []);
+
+  assert.deepEqual(
+    readPancakeSecondaryShopsConfig({
+      PANCAKE_SECONDARY_SHOPS: " 407962350:key-a , 920240:key:with-colon , 920241:key-c ",
+    }),
+    [
+      { shopId: 407962350, apiKey: "key-a" },
+      { shopId: 920240, apiKey: "key:with-colon" },
+      { shopId: 920241, apiKey: "key-c" },
+    ],
+  );
+
+  // Combines legacy single shop with list
+  assert.deepEqual(
+    readPancakeConfig({
+      PANCAKE_API_KEY: "primary-key",
+      PANCAKE_SHOP_ID: "4741464",
+      PANCAKE_SECONDARY_SHOP_ID: "407962350",
+      PANCAKE_SECONDARY_API_KEY: "key-1",
+      PANCAKE_SECONDARY_SHOPS: "920240:key-2,920241:key-3",
+    }),
+    {
+      apiKey: "primary-key",
+      shopId: 4741464,
+      secondaryShops: [
+        { shopId: 407962350, apiKey: "key-1" },
+        { shopId: 920240, apiKey: "key-2" },
+        { shopId: 920241, apiKey: "key-3" },
+      ],
+    },
+  );
+
+  // Fails closed on malformed list entries and never leaks secrets
+  for (const bad of [
+    "407962350",
+    ":secret-key",
+    "407962350:   ",
+    "abc:secret-key",
+    "0:secret-key",
+    "407962350:key-a,",
+    "407962350:key-a,,920240:key-b",
+    "407962350:key-a,407962350:key-b",
+  ]) {
+    assert.throws(
+      () => readPancakeSecondaryShopsConfig({ PANCAKE_SECONDARY_SHOPS: bad }),
+      (error: unknown) => {
+        assert.ok(error instanceof PancakeConfigError);
+        assert.equal(error.message.includes("secret-key"), false);
+        return true;
+      },
+      bad,
+    );
+  }
+
+  // Fails on duplicate shop ID across legacy + list
+  assert.throws(
+    () =>
+      readPancakeSecondaryShopsConfig({
+        PANCAKE_SECONDARY_SHOP_ID: "407962350",
+        PANCAKE_SECONDARY_API_KEY: "key-1",
+        PANCAKE_SECONDARY_SHOPS: "920240:key-2,407962350:key-3",
+      }),
+    PancakeConfigError,
+  );
+
+  // Fails if any listed secondary shop matches primary shop ID
+  assert.throws(
+    () =>
+      readPancakeConfig({
+        PANCAKE_API_KEY: "primary-key",
+        PANCAKE_SHOP_ID: "4741464",
+        PANCAKE_SECONDARY_SHOPS: "407962350:key-1,4741464:key-2",
+      }),
+    PancakeConfigError,
   );
 });
 

@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { createCatalogMirrorRepository } from "../../src/commerce/catalog-mirror-repository.ts";
 import {
   configureSecondaryShop,
+  configureSecondaryShops,
   purgeSecondaryWarehouseStock,
   syncSecondaryShopInventory,
 } from "../../src/commerce/secondary-inventory-sync.ts";
@@ -88,12 +89,10 @@ function secondaryClient(rows: Array<{ displayId: string; stocks: Array<[string,
   };
 }
 
-/** What the runtime does before any secondary sync: the shop is stored as the configured one. */
-async function activate(shopId = secondaryShopId) {
-  await prisma.catalogSyncState.updateMany({
-    where: { pancakeShopId: primaryShopId },
-    data: { secondaryShopId: shopId },
-  });
+/** What the runtime does before any secondary sync: the shop(s) are stored as configured. */
+async function activate(shopId: number | readonly number[] = secondaryShopId) {
+  const secondaryShopIds = Array.isArray(shopId) ? shopId : [shopId];
+  await configureSecondaryShops(prisma, { primaryShopId, secondaryShopIds });
 }
 
 async function syncSecondary(
@@ -290,8 +289,23 @@ test("purging drops stale, orphaned or disabled secondary stock and leaves prima
     variations: [primaryVariation("v1", "SKU-1", [{ warehouseId: "wh-a", remainQuantity: 3 }])],
     syncedAt: t(0),
   });
-  await syncSecondary([{ displayId: "SKU-1", stocks: [["wh-s1", 5]] }], t(10));
-  await syncSecondary([{ displayId: "SKU-1", stocks: [["wh-s9", 2]] }], t(20), otherSecondaryShopId);
+  await activate([secondaryShopId, otherSecondaryShopId]);
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 5]] }]),
+    prisma,
+    clock: () => t(10),
+    warn: () => undefined,
+  });
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s9", 2]] }]),
+    prisma,
+    clock: () => t(20),
+    warn: () => undefined,
+  });
   assert.equal((await stockRows("v1")).length, 3);
 
   // The configured shop changed: the previous shop's rows go, the configured shop's stay.
@@ -909,7 +923,21 @@ test("a live read the mirror disagrees with is unsafe: renamed, unknown or retir
 // ---------------------------------------------------------------------------------------------
 
 async function activeShop() {
-  return (await prisma.catalogSyncState.findUniqueOrThrow({ where: { pancakeShopId: primaryShopId } })).secondaryShopId;
+  const rows = await prisma.secondaryCatalogSyncShop.findMany({
+    where: { primaryShopId, isActive: true },
+    orderBy: { secondaryShopId: "asc" },
+    select: { secondaryShopId: true },
+  });
+  return rows[0]?.secondaryShopId ?? null;
+}
+
+async function activeShops() {
+  const rows = await prisma.secondaryCatalogSyncShop.findMany({
+    where: { primaryShopId, isActive: true },
+    orderBy: { secondaryShopId: "asc" },
+    select: { secondaryShopId: true },
+  });
+  return rows.map((row) => row.secondaryShopId);
 }
 
 async function seedPrimary() {
@@ -1330,4 +1358,256 @@ test("the rollback teardown refuses to run without a valid PANCAKE_SHOP_ID", () 
   });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /teardown failed/);
+});
+
+test("multiple active secondary shops contribute independently and deactivating one preserves the rest", async () => {
+  const thirdSecondaryShopId = 920_241;
+  await seedPrimary();
+  await activate([secondaryShopId, otherSecondaryShopId, thirdSecondaryShopId]);
+  assert.deepEqual(await activeShops(), [secondaryShopId, otherSecondaryShopId, thirdSecondaryShopId]);
+
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 3]] }]),
+    prisma,
+    clock: () => t(10),
+    warn: () => undefined,
+  });
+  // Second shop read started earlier than first shop's read: independent per-shop watermark still accepts it.
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s2", 4]] }]),
+    prisma,
+    clock: () => t(8),
+    warn: () => undefined,
+  });
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: thirdSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s3", 5]] }]),
+    prisma,
+    clock: () => t(12),
+    warn: () => undefined,
+  });
+
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 3],
+    ["secondary:920240:wh-s2", 4],
+    ["secondary:920241:wh-s3", 5],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 13);
+
+  const removed = await configureSecondaryShops(prisma, {
+    primaryShopId,
+    secondaryShopIds: [secondaryShopId, thirdSecondaryShopId],
+    observedAt: t(20),
+  });
+  assert.deepEqual(removed, { changed: true, removed: 1 });
+  assert.deepEqual(await activeShops(), [secondaryShopId, thirdSecondaryShopId]);
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 3],
+    ["secondary:920241:wh-s3", 5],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 9);
+});
+
+test("single-shop to multi-shop migration backfill preserves active epoch and watermark before expanding", async () => {
+  await seedPrimary();
+  const variant = await prisma.variantMirror.findFirstOrThrow({
+    where: { pancakeVariationId: "v1" },
+    select: { id: true },
+  });
+
+  // Simulate pre-migration single-shop state: legacy columns populated, new multi-shop tables empty.
+  await prisma.catalogSyncState.update({
+    where: { pancakeShopId: primaryShopId },
+    data: { secondaryShopId, secondaryEpoch: 2 },
+  });
+  await prisma.variantMirror.update({
+    where: { id: variant.id },
+    data: { secondaryStockObservedAt: t(15) },
+  });
+  await prisma.warehouseStock.create({
+    data: {
+      variantId: variant.id,
+      pancakeWarehouseId: `secondary:${secondaryShopId}:wh-s1`,
+      quantity: 5,
+      syncedAt: t(15),
+      secondarySku: "SKU-1",
+    },
+  });
+
+  // Execute the exact additive backfill SQL from 20261202100000_support_multiple_secondary_shops/migration.sql
+  await prisma.$executeRaw`
+    INSERT INTO "SecondaryCatalogSyncShop" ("primaryShopId", "secondaryShopId", "isActive", "epoch", "updatedAt")
+    SELECT "pancakeShopId", "secondaryShopId", true, GREATEST("secondaryEpoch", 1), "updatedAt"
+    FROM "CatalogSyncState"
+    WHERE "pancakeShopId" = ${primaryShopId}
+      AND "secondaryShopId" IS NOT NULL
+  `;
+  await prisma.$executeRaw`
+    INSERT INTO "VariantSecondaryStockWatermark" ("variantId", "secondaryShopId", "observedAt")
+    SELECT v."id", cs."secondaryShopId", v."secondaryStockObservedAt"
+    FROM "VariantMirror" v
+    JOIN "ProductMirror" p ON p."id" = v."productId"
+    JOIN "CatalogSyncState" cs ON cs."pancakeShopId" = p."pancakeShopId"
+    WHERE p."pancakeShopId" = ${primaryShopId}
+      AND v."secondaryStockObservedAt" IS NOT NULL
+      AND cs."secondaryShopId" IS NOT NULL
+  `;
+
+  const backfilledShop = await prisma.secondaryCatalogSyncShop.findUniqueOrThrow({
+    where: { primaryShopId_secondaryShopId: { primaryShopId, secondaryShopId } },
+  });
+  assert.equal(backfilledShop.isActive, true);
+  assert.equal(backfilledShop.epoch, 2);
+
+  // Older read for shop A must be blocked by the backfilled watermark (t(10) < t(15)).
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 99]] }]),
+    prisma,
+    clock: () => t(10),
+    warn: () => undefined,
+  });
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 5],
+    ["wh-a", 1],
+  ]);
+
+  // Expand from 1 shop to 2 shops: shop A keeps its epoch and rows while shop B activates cleanly.
+  const expanded = await configureSecondaryShops(prisma, {
+    primaryShopId,
+    secondaryShopIds: [secondaryShopId, otherSecondaryShopId],
+    observedAt: t(20),
+  });
+  assert.deepEqual(expanded, { changed: true, removed: 0 });
+  const shopAAfter = await prisma.secondaryCatalogSyncShop.findUniqueOrThrow({
+    where: { primaryShopId_secondaryShopId: { primaryShopId, secondaryShopId } },
+  });
+  const shopBAfter = await prisma.secondaryCatalogSyncShop.findUniqueOrThrow({
+    where: { primaryShopId_secondaryShopId: { primaryShopId, secondaryShopId: otherSecondaryShopId } },
+  });
+  assert.equal(shopAAfter.epoch, 2);
+  assert.equal(shopBAfter.epoch, 1);
+
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s9", 4]] }]),
+    prisma,
+    clock: () => t(21),
+    warn: () => undefined,
+  });
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 5],
+    ["secondary:920240:wh-s9", 4],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 10);
+});
+
+test("multi-shop teardown, rollback, and roll-forward keep primary stock safe and rotate epochs", async () => {
+  await seedPrimary();
+  await activate([secondaryShopId, otherSecondaryShopId]);
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 5]] }]),
+    prisma,
+    clock: () => t(10),
+    warn: () => undefined,
+  });
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s9", 4]] }]),
+    prisma,
+    clock: () => t(11),
+    warn: () => undefined,
+  });
+  assert.equal(await sellable("v1"), 10);
+
+  const stalePreRollback = await inFlightSync(
+    secondaryShopId,
+    async () => {
+      // Simulate rollback teardown (run by deploy/vps/rollback.sh before starting previous release).
+      const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/pancake-secondary-teardown.ts"], {
+        cwd: resolve(import.meta.dirname, "../.."),
+        env: { ...process.env, PANCAKE_SHOP_ID: String(primaryShopId) },
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /secondary stock removed: 2 warehouse rows/);
+      assert.deepEqual(await stockRows("v1"), [["wh-a", 1]]);
+      assert.deepEqual(await activeShops(), []);
+
+      // Simulate an older single-shop release writing a fresher row during rollback, then rolling forward.
+      const variant = await prisma.variantMirror.findFirstOrThrow({
+        where: { pancakeVariationId: "v1" },
+        select: { id: true },
+      });
+      await prisma.warehouseStock.create({
+        data: {
+          variantId: variant.id,
+          pancakeWarehouseId: `secondary:${secondaryShopId}:wh-s1`,
+          quantity: 7,
+          syncedAt: t(40),
+          secondarySku: "SKU-1",
+        },
+      });
+      await configureSecondaryShops(prisma, {
+        primaryShopId,
+        secondaryShopIds: [secondaryShopId, otherSecondaryShopId],
+        observedAt: t(45),
+      });
+    },
+    [{ displayId: "SKU-1", stocks: [["wh-s1", 99]] }],
+    t(12),
+  );
+  // Pre-rollback worker must be discarded because roll-forward rotated shop A's epoch.
+  assert.equal(stalePreRollback.discarded, true);
+
+  // Even a new worker with an older read (t(35) < t(40)) must not overwrite what the rolled-back release wrote.
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 2]] }]),
+    prisma,
+    clock: () => t(35),
+    warn: () => undefined,
+  });
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 7],
+    ["wh-a", 1],
+  ]);
+
+  // Fresh roll-forward reads converge cleanly across both secondary shops.
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s1", 6]] }]),
+    prisma,
+    clock: () => t(50),
+    warn: () => undefined,
+  });
+  await syncSecondaryShopInventory({
+    primaryShopId,
+    secondaryShopId: otherSecondaryShopId,
+    secondaryClient: secondaryClient([{ displayId: "SKU-1", stocks: [["wh-s9", 3]] }]),
+    prisma,
+    clock: () => t(50),
+    warn: () => undefined,
+  });
+  assert.deepEqual(await stockRows("v1"), [
+    ["secondary:920239:wh-s1", 6],
+    ["secondary:920240:wh-s9", 3],
+    ["wh-a", 1],
+  ]);
+  assert.equal(await sellable("v1"), 10);
 });
