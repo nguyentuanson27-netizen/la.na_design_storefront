@@ -262,6 +262,16 @@ Source: the owner-supplied Pancake POS OpenAPI document, SHA-256 `a3f5aa45ed488a
 - **Authoritative targeted read**: the already-reviewed `GET /shops/{SHOP_ID}/products/variations` accepts `variation_ids[]` ("Filter by variation ID"), so a targeted read is parsed by the same reviewed catalog contract as the full reconciliation.
 
 The receiver (`src/commerce/pancake-inventory-signals.ts`) treats a delivery as a trigger only: `remain_quantity` is never read, duplicate and out-of-order deliveries collapse into one `(variation, warehouse)` marker, and the 30-second batch (`src/operations/inventory-batch.ts`) re-reads the variation from Pancake before writing. The targeted read (`src/integrations/pancake/variation-stock-read.ts`) fails closed if Pancake returns a variation that was not requested. The hourly full reconciliation remains the safety net for lost deliveries and downtime.
+
+## Secondary Pancake POS shops (read-only inventory aggregation)
+
+The storefront can aggregate additional sellable stock from one or more read-only secondary Pancake POS shops matched by normalized SKU (`display_id`):
+
+- **Configuration (`src/integrations/pancake/config.ts`):** `PANCAKE_SECONDARY_SHOPS` accepts a comma-separated list of `<shopId>:<apiKey>` pairs and combines cleanly with the legacy single-shop pair `PANCAKE_SECONDARY_SHOP_ID` / `PANCAKE_SECONDARY_API_KEY`. Malformed entries, duplicate shop IDs, or any ID matching `PANCAKE_SHOP_ID` fail closed without echoing API keys.
+- **Storage & concurrency (`SecondaryCatalogSyncShop`, `VariantSecondaryStockWatermark`):** Each secondary shop has an independent `isActive` flag, monotonic `epoch`, namespaced `WarehouseStock` key (`secondary:<shopId>:<warehouseId>`), and per-variant `observedAt` watermark. Failures while syncing or dropping stale stock for one secondary shop are isolated per shop and never block the primary catalog or other secondary shops.
+- **Migration, teardown, rollback, and roll-forward:** Migration `20261202100000_support_multiple_secondary_shops` is strictly additive and backfills existing single-shop `CatalogSyncState.secondaryShopId` / `VariantMirror.secondaryStockObservedAt` rows. During rollback, `deploy/vps/rollback.sh` runs `pnpm pancake:secondary:teardown` to remove all `secondary:*` rows and deactivate all secondary shops before starting the previous release; rolling forward re-activates configured shops with rotated epochs so pre-rollback workers cannot write stale data.
+- **Business scope & limitations (intentional):** Secondary shops provide **read-only inventory aggregation only**. They do **not** directly hold or reserve inventory on the secondary POS, and the website does **not** perform automated warehouse allocation or split orders across shops. Every website order is still created exclusively on the primary shop (`PANCAKE_SHOP_ID`); when primary stock is insufficient, staff fulfill the shortfall manually using the `[Xuất kho phụ: SKU ...]` note on the primary order.
+
 5. Controlled live create-order verification against the production shop.
 
 The guest shipping-fee policy is website-owned and was approved separately by the product owner on 2026-08-11: 30,000 VND by default, with free shipping when authoritative merchandise subtotal is over 1,000,000 VND or total product quantity is at least 3. It is not an unverified Pancake API contract.
