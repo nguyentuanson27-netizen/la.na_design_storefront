@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ApplicablePromotionCampaign } from "../../src/commerce/promotion-pricing.ts";
+import {
+  resolveFlashSaleBadgeVariant,
+  type ApplicablePromotionCampaign,
+} from "../../src/commerce/promotion-pricing.ts";
 import {
   rebaseListingFlashSaleRemaining,
+  resolveStorefrontFlashSaleBadgeVariantsByVariantId,
   resolveStorefrontListingFlashSale,
   withListingFlashSale,
 } from "../../src/commerce/storefront-listing-flash-sale.ts";
+import {
+  flashSaleBadgeLabel,
+  NO_PRODUCT_URGENCY,
+  resolveFlashBadgeVariant,
+} from "../../src/components/headless/product-urgency.ts";
 import type { StorefrontVariantFacts } from "../../src/commerce/storefront-product.ts";
 import { parseCategoryDiscoverySearchParams } from "../../src/commerce/category-discovery-url.ts";
 import { buildCategoryViewModel } from "../../src/routes/category-model.ts";
@@ -210,4 +219,50 @@ test("a cached Flash countdown is shortened by the time the entry has been held,
   assert.equal(rebaseListingFlashSaleRemaining(products, 120_000)[0]?.flashSale?.remainingMs, 0);
   assert.equal(products[0]?.flashSale?.remainingMs, 90_000, "the cached entry itself is not changed");
   assert.equal(rebaseListingFlashSaleRemaining(products, 0)[0], products[0]);
+});
+
+test("golden-hour Flash campaigns resolve to special-deal badge on listings and urgency selection", () => {
+  assert.equal(resolveFlashSaleBadgeVariant("[Flash Sale T12] Đồng giá 999.000đ"), "flash");
+  assert.equal(resolveFlashSaleBadgeVariant("[Flash Sale Giờ Vàng] Đồng giá 899.000đ"), "special-deal");
+  assert.equal(flashSaleBadgeLabel("flash"), "FLASH SALE");
+  assert.equal(flashSaleBadgeLabel("special-deal"), "SPECIAL DEAL");
+
+  const variants = [variant("v-s", "S"), variant("v-m", "M")];
+  const golden = campaign({ name: "[Flash Sale Giờ Vàng] Đồng giá 899.000đ", fixedPriceVnd: BigInt(39_000) });
+  const regular = campaign({ name: "[Flash Sale T12] Đồng giá 999.000đ" });
+  const campaignsByVariantId = new Map([
+    ["v-s", [golden]],
+    ["v-m", [regular]],
+  ]);
+
+  const flashSale = resolveStorefrontListingFlashSale({ variants, campaignsByVariantId, now });
+  assert.equal(flashSale?.badgeVariant, "special-deal");
+
+  const byVariant = resolveStorefrontFlashSaleBadgeVariantsByVariantId({ variants, campaignsByVariantId, now });
+  assert.deepEqual(byVariant, { "v-s": "special-deal" });
+
+  const urgency = {
+    ...NO_PRODUCT_URGENCY,
+    flash: {
+      remainingMs: 60_000,
+      remainingMsByVariantId: { "v-s": 60_000, "v-m": 120_000 },
+      badgeVariant: "special-deal" as const,
+      badgeVariantByVariantId: byVariant,
+    },
+  };
+  assert.equal(resolveFlashBadgeVariant(urgency, { kindKey: null, variantId: null, size: null }), "special-deal");
+  assert.equal(resolveFlashBadgeVariant(urgency, { kindKey: null, variantId: "v-s", size: "S" }), "special-deal");
+  assert.equal(resolveFlashBadgeVariant(urgency, { kindKey: null, variantId: "v-m", size: "M" }), "flash");
+
+  const normalFallbackUrgency = {
+    ...NO_PRODUCT_URGENCY,
+    flash: {
+      remainingMs: 60_000,
+      remainingMsByVariantId: { "v-s": 60_000, "v-m": 120_000 },
+      badgeVariantByVariantId: byVariant,
+    },
+  };
+  assert.equal(resolveFlashBadgeVariant(normalFallbackUrgency, { kindKey: null, variantId: null, size: null }), "flash");
+  assert.equal(resolveFlashBadgeVariant(normalFallbackUrgency, { kindKey: null, variantId: "v-s", size: "S" }), "special-deal");
+  assert.equal(resolveFlashBadgeVariant(normalFallbackUrgency, { kindKey: null, variantId: "v-m", size: "M" }), "flash");
 });

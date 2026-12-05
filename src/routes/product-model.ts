@@ -7,6 +7,7 @@ import type { ProductFeedback, ProductFeedbackImage } from "../commerce/feedback
 import type { StorefrontProductMedia } from "../commerce/product-media.ts";
 import type { ApplicablePromotionCampaign } from "../commerce/promotion-pricing.ts";
 import {
+  resolveStorefrontFlashSaleBadgeVariantsByVariantId,
   resolveStorefrontFlashSaleRemainingByVariantId,
   resolveStorefrontListingFlashSale,
 } from "../commerce/storefront-listing-flash-sale.ts";
@@ -261,6 +262,12 @@ export function buildProductUrgency(
     input.productCapacity,
   );
 
+  const badgeVariantByVariantId = flashSale
+    ? resolveStorefrontFlashSaleBadgeVariantsByVariantId(input)
+    : undefined;
+  const hasSpecialDealVariant =
+    badgeVariantByVariantId !== undefined && Object.keys(badgeVariantByVariantId).length > 0;
+
   return Object.freeze({
     flash: flashSale
       ? Object.freeze({
@@ -269,6 +276,10 @@ export function buildProductUrgency(
           // down as a Flash price.
           remainingMs: flashSale.hasCheaperCurrentVariant ? null : flashSale.remainingMs,
           remainingMsByVariantId: resolveStorefrontFlashSaleRemainingByVariantId(input),
+          ...(flashSale.badgeVariant === "special-deal"
+            ? { badgeVariant: "special-deal" as const }
+            : {}),
+          ...(hasSpecialDealVariant ? { badgeVariantByVariantId } : {}),
         })
       : null,
     lowStock: Object.freeze({

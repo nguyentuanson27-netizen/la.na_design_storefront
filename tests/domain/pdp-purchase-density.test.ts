@@ -47,3 +47,43 @@ test("Flash Sale keeps the original desktop styles and fills the mobile viewport
   assert.match(panel, /className="sr-only">\{flashClock\.spoken\}/);
   assert.match(panel, /flashClock === null \? "" : "mt-3 lg:mt-4"/);
 });
+
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace("#", "");
+  const [r, g, b] = [0, 2, 4]
+    .map((offset) => Number.parseInt(clean.slice(offset, offset + 2), 16) / 255)
+    .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = relativeLuminance(hexA);
+  const lumB = relativeLuminance(hexB);
+  return (Math.max(lumA, lumB) + 0.05) / (Math.min(lumA, lumB) + 0.05);
+}
+
+test("SPECIAL DEAL red-orange tag and countdown strip meet WCAG AA >= 4.5:1 text contrast at every stop", () => {
+  const css = read("src/app/globals.css");
+  const tagBlock = /\.product-tag--flash\[data-flash-variant="special-deal"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const stripBlock = /\.pdp-flash-strip\[data-flash-variant="special-deal"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const digitBlock = /\.pdp-flash-strip\[data-flash-variant="special-deal"\] \.pdp-flash-strip__digits b\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+
+  const tagStops = tagBlock.match(/#[0-9a-fA-F]{6}/g) ?? [];
+  const stripStops = stripBlock.match(/#[0-9a-fA-F]{6}/g) ?? [];
+  const digitColor = digitBlock.match(/#[0-9a-fA-F]{6}/)?.[0];
+
+  assert.ok(tagStops.length >= 2, "tag uses a red-orange gradient");
+  assert.ok(stripStops.length >= 2, "strip uses a red-orange gradient");
+  assert.ok(digitColor, "strip digit defines an explicit red color");
+
+  for (const hex of [...tagStops, ...stripStops]) {
+    assert.ok(
+      contrastRatio(hex, "#ffffff") >= 4.5,
+      `Expected ${hex} vs #ffffff contrast >= 4.5:1, got ${contrastRatio(hex, "#ffffff").toFixed(2)}:1`,
+    );
+  }
+  assert.ok(
+    contrastRatio(digitColor, "#ffffff") >= 4.5,
+    `Expected digit ${digitColor} vs #ffffff contrast >= 4.5:1`,
+  );
+});

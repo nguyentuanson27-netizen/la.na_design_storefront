@@ -19,7 +19,10 @@ import { TRY_ON_DEEPLINK_PARAM } from "@/components/headless/try-on-model";
 import { trackTryOn } from "@/components/headless/try-on-track";
 import { STOREFRONT_PURCHASE_ANCHOR, storefrontScrollBehavior } from "@/routes/storefront-anchors";
 import { useTryOnSession } from "@/components/headless/try-on-session";
-import type { ProductUrgency } from "@/components/headless/product-urgency";
+import {
+  resolveFlashSalePresentation,
+  type ProductUrgency,
+} from "@/components/headless/product-urgency";
 import {
   useVariantSelection,
   type UseVariantSelectionInput,
@@ -90,6 +93,15 @@ export function BrandProductDetail({
   urgency,
 }: BrandProductDetailProps) {
   const controller = useVariantSelection(selection);
+  const flashPresentation = resolveFlashSalePresentation(
+    urgency,
+    {
+      kindKey: controller.selection.kindKey,
+      variantId: controller.view.selectedVariantId,
+      size: controller.selection.size,
+    },
+    controller.view.priceDisplay.compareAtText,
+  );
   // Virtual try-on is only a link on the size-guide line and a dialog: it shares no state with the
   // selection above, so opening, failing or dismissing it cannot change what the shopper buys.
   const [tryOnOpen, setTryOnOpen] = useState(false);
@@ -168,7 +180,8 @@ export function BrandProductDetail({
         productName={productName}
         selectedVariantId={controller.view.selectedVariantId}
         galleryIndexByVariantId={galleryIndexByVariantId}
-        flashSale={urgency.flash !== null}
+        flashSale={flashPresentation.active}
+        flashBadgeVariant={flashPresentation.badgeVariant}
         overlayAction={
           hasTryOn ? (
             <BrandTryOnMediaButton

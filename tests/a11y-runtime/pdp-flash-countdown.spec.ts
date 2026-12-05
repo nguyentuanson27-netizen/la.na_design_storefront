@@ -14,6 +14,7 @@ import { expect, test, type Page, type Request } from "@playwright/test";
 
 import { prisma } from "../../src/db/prisma.ts";
 import { BUYER_AXE_TAGS } from "./axe-tags";
+import { OPTIMIZED_IMAGE_ROUTE } from "./image-routes";
 import { NEXT_SERVER_COMMAND, nextServerEnv } from "./next-server-mode";
 
 const HOST = "127.0.0.1";
@@ -32,6 +33,11 @@ const setFlashId = `pdp-flash-set-campaign-${runId}`;
 const topPromotionId = `pdp-flash-top-promotion-${runId}`;
 const campaignIds = [promotionId, flashId, setFlashId, topPromotionId];
 const HOUR = 60 * 60_000;
+const FIXTURE_IMAGE_URL = "https://content.pancake.vn/1/2/3/4/pdp-flash.jpg";
+const FIXTURE_IMAGE_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+  "base64",
+);
 
 let server: ChildProcess | undefined;
 let serverOutput = "";
@@ -88,6 +94,7 @@ async function seedCompositeSet(now: Date) {
         pancakeProductId: externalId,
         slug: productSlug,
         name,
+        primaryImageUrl: FIXTURE_IMAGE_URL,
         isPresent: true,
         isActive,
         syncedAt: now,
@@ -108,6 +115,7 @@ async function seedCompositeSet(now: Date) {
           size,
           pancakeRetailPrice: price,
           pancakeRetailPriceAfterDiscount: price,
+          pancakeImageUrls: [FIXTURE_IMAGE_URL],
           isPresent: true,
           isActive: true,
           syncedAt: now,
@@ -196,6 +204,7 @@ test.beforeAll(async () => {
       pancakeProductId: productExternalId,
       slug,
       name: `PDP Flash Set ${runId}`,
+      primaryImageUrl: FIXTURE_IMAGE_URL,
       isPresent: true,
       isActive: true,
       syncedAt: now,
@@ -210,6 +219,7 @@ test.beforeAll(async () => {
         size,
         pancakeRetailPrice: 300_000,
         pancakeRetailPriceAfterDiscount: 300_000,
+        pancakeImageUrls: [FIXTURE_IMAGE_URL],
         isPresent: true,
         isActive: true,
         syncedAt: now,
@@ -301,24 +311,37 @@ test.afterAll(async () => {
   await prisma.$disconnect();
 });
 
+test.beforeEach(async ({ page }) => {
+  await page.route(OPTIMIZED_IMAGE_ROUTE, (route) =>
+    route.fulfill({ contentType: "image/png", body: FIXTURE_IMAGE_BYTES }),
+  );
+  await page.route("https://content.pancake.vn/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: FIXTURE_IMAGE_BYTES }),
+  );
+});
+
 test("the countdown speaks only for a Flash price on screen", async ({ page }) => {
   await page.goto(`${BASE_URL}/shop/${slug}`, { waitUntil: "networkidle" });
   const panel = page.getByRole("region", { name: "Mua sản phẩm" });
   const strip = page.locator("[data-pdp-flash]");
+  const photoTag = page.locator(".pdp-flash-tag");
 
-  // Before a choice the panel quotes S's 30.000 ₫ ordinary promotion: no Flash countdown, no Flash copy.
+  // Before a choice the panel quotes S's 30.000 ₫ ordinary promotion: no Flash countdown, badge or copy.
   await expect(productPrice(page).getByText(/30\.000/)).toBeVisible();
   await expect(strip).toHaveCount(0);
+  await expect(photoTag).toHaveCount(0);
   await expect(panel.getByText("Giá Flash Sale", { exact: false })).toHaveCount(0);
 
   await chooseSize(page, "M");
   await expect(strip).toBeVisible();
+  await expect(photoTag).toBeVisible();
   await expect(productPrice(page).getByText(/50\.000/)).toBeVisible();
   await expect(panel.getByText("Giá Flash Sale", { exact: false })).toHaveCount(1);
 
   await chooseSize(page, "S");
   await expect(productPrice(page).getByText(/30\.000/)).toBeVisible();
   await expect(strip).toHaveCount(0);
+  await expect(photoTag).toHaveCount(0);
   await expect(panel.getByText("Giá Flash Sale", { exact: false })).toHaveCount(0);
 
   const accessibility = await new AxeBuilder({ page }).withTags(BUYER_AXE_TAGS).analyze();
@@ -367,6 +390,7 @@ test("a composite's other kinds never carry the set's countdown or stock", async
   await page.goto(`${BASE_URL}/shop/${setSlug}`, { waitUntil: "networkidle" });
   const panel = page.getByRole("region", { name: "Mua sản phẩm" });
   const strip = page.locator("[data-pdp-flash]");
+  const photoTag = page.locator(".pdp-flash-tag");
   const lowStock = panel.locator("[data-pdp-low-stock]");
   // The phone bar is hidden while the panel's buttons are in view, but it is rendered: read its text.
   const barCountdown = page.locator("[data-mobile-purchase-bar]").getByText(/Còn \d\d:\d\d:\d\d/);
@@ -374,6 +398,7 @@ test("a composite's other kinds never carry the set's countdown or stock", async
   // No kind yet: the panel quotes the set's Flash price, one set of each size left.
   await expect(productPrice(page).getByText(/49\.000/)).toBeVisible();
   await expect(strip).toBeVisible();
+  await expect(photoTag).toBeVisible();
   await expect(barCountdown).toHaveCount(1);
   await expect(lowStock).toHaveText("Chỉ còn 2 sản phẩm");
 
@@ -381,6 +406,7 @@ test("a composite's other kinds never carry the set's countdown or stock", async
   await chooseKind(page, "ÁO LẺ");
   await expect(productPrice(page).getByText(/30\.000/)).toBeVisible();
   await expect(strip).toHaveCount(0);
+  await expect(photoTag).toHaveCount(0);
   await expect(barCountdown).toHaveCount(0);
   await expect(panel.getByText("Giá Flash Sale", { exact: false })).toHaveCount(0);
   await expect(lowStock).toHaveCount(0);
@@ -389,14 +415,17 @@ test("a composite's other kinds never carry the set's countdown or stock", async
   await chooseSize(page, "S");
   await expect(productPrice(page).getByText(/30\.000/)).toBeVisible();
   await expect(strip).toHaveCount(0);
+  await expect(photoTag).toHaveCount(0);
   await expect(barCountdown).toHaveCount(0);
   await expect(lowStock).toHaveCount(0);
 
-  // Back to FULL SET, then a size: the set's countdown and that size's own count return.
+  // Back to FULL SET, then a size: the set's countdown, badge and that size's own count return.
   await chooseKind(page, "FULL SET");
   await expect(strip).toBeVisible();
+  await expect(photoTag).toBeVisible();
   await chooseSize(page, "M");
   await expect(strip).toBeVisible();
+  await expect(photoTag).toBeVisible();
   await expect(productPrice(page).getByText(/49\.000/)).toBeVisible();
   await expect(lowStock).toHaveText("Size M chỉ còn 1 sản phẩm");
 });

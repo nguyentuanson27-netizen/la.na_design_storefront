@@ -3,6 +3,7 @@
 import { ListingCardImage } from "@/components/brand/listing-view";
 import { ProductSelectLink } from "@/components/analytics/product-select-link";
 import type { ProductCardModel } from "@/components/headless/build-product-card-model";
+import { flashSaleBadgeLabel } from "@/components/headless/product-urgency";
 import { useT } from "@/i18n/client";
 
 /**
@@ -62,11 +63,14 @@ export function ProductCard({
             // One top-right stack that sizes to its tags; the styling lives in `globals.css`.
             <div className="product-tags">
               {flashSale ? (
-                <span className="product-tag product-tag--flash">
+                <span
+                  className="product-tag product-tag--flash"
+                  data-flash-variant={flashSale.badgeVariant === "special-deal" ? "special-deal" : undefined}
+                >
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M13.5 2 4 13.5h6.5L9.5 22 20 9.5h-6.8L13.5 2Z" />
                   </svg>
-                  FLASH SALE
+                  {flashSaleBadgeLabel(flashSale.badgeVariant)}
                 </span>
               ) : null}
               {lastSizesLeft ? (

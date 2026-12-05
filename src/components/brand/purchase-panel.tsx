@@ -25,9 +25,10 @@ import {
 import { handleDrawerFocusTrap } from "@/components/headless/cart-drawer-model";
 import {
   describeLowStock,
+  flashSaleBadgeLabel,
   formatFlashClock,
   NO_PRODUCT_URGENCY,
-  resolveFlashRemainingMs,
+  resolveFlashSalePresentation,
   type FlashClock,
   type ProductUrgency,
 } from "@/components/headless/product-urgency";
@@ -393,9 +394,13 @@ export function PurchasePanelView({
     size: selection.size,
   };
   const elapsedMs = useElapsedMs(urgency.flash);
-  const flashRemainingMs = resolveFlashRemainingMs(urgency, urgencySelection);
+  const {
+    remainingMs: flashRemainingMs,
+    badgeVariant: flashBadgeVariant,
+    active: flashSaleActive,
+  } = resolveFlashSalePresentation(urgency, urgencySelection, priceDisplay.compareAtText);
   const flashClock =
-    flashRemainingMs === null || priceDisplay.compareAtText === null
+    !flashSaleActive || flashRemainingMs === null
       ? null
       : formatFlashClock(flashRemainingMs - elapsedMs);
   const lowStockLabel = describeLowStock(urgency, urgencySelection);
@@ -903,10 +908,13 @@ export function PurchasePanelView({
         className={flashClock === null ? "-mt-3 lg:mt-0" : "-mt-4 lg:mt-0"}
       >
         {flashClock === null ? null : (
-          <div className="pdp-flash-strip" data-pdp-flash="">
+          <div
+            className="pdp-flash-strip" data-pdp-flash=""
+            data-flash-variant={flashBadgeVariant === "special-deal" ? "special-deal" : undefined}
+          >
             <span className="pdp-flash-strip__label">
               <BoltIcon className="pdp-flash-strip__bolt" />
-              FLASH SALE
+              {flashSaleBadgeLabel(flashBadgeVariant)}
             </span>
             {/* The digits tick every second, so they are hidden from assistive technology; the
                 sentence beside them changes once a minute and is not a live region. */}

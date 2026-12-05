@@ -1,6 +1,7 @@
 import {
   isPromotionCampaignKind,
   PROMOTION_CAMPAIGN_KINDS,
+  resolveFlashSaleBadgeVariant,
   type PromotionCampaignKind,
 } from "./promotion-pricing.ts";
 import { buildVariantStockCte } from "./storefront-catalog.ts";
@@ -35,6 +36,7 @@ type FlashSaleIdRow = {
   basePrice: number;
   sortPrice: number;
   endsAt: Date;
+  campaignName: string;
   hasCheaperCurrentVariant: boolean;
 };
 type SaleCampaignKind = PromotionCampaignKind;
@@ -241,6 +243,7 @@ function buildSaleCte(now: Date) {
         sve."basePrice"::float8 AS "basePrice",
         sve."resolvedPrice",
         c."kind"::text AS "kind",
+        c."name" AS "campaignName",
         c."startsAt",
         c."endsAt"
       FROM "sale_variant_eligible" sve
@@ -558,6 +561,7 @@ export function createFlashSaleCatalogRepository(
           representative."basePrice",
           representative."sortPrice",
           representative."endsAt",
+          representative."campaignName",
           representative."hasCheaperCurrentVariant"
         FROM "ProductMirror" p
         JOIN LATERAL (
@@ -566,6 +570,7 @@ export function createFlashSaleCatalogRepository(
             fsv."basePrice",
             fsv."resolvedPrice" AS "sortPrice",
             fsv."endsAt",
+            fsv."campaignName",
             EXISTS (
               SELECT 1
               FROM "sale_variant_eligible" current_variant
@@ -607,6 +612,9 @@ export function createFlashSaleCatalogRepository(
           effectivePriceVnd: row.sortPrice,
           hasCheaperCurrentVariant: row.hasCheaperCurrentVariant,
           remainingMs: Math.max(0, row.endsAt.getTime() - now.getTime()),
+          ...(resolveFlashSaleBadgeVariant(row.campaignName) === "special-deal"
+            ? { badgeVariant: "special-deal" as const }
+            : {}),
         }),
       };
     }));
@@ -727,6 +735,7 @@ export function createFlashSaleCatalogRepository(
             representative."sortPrice",
             representative."kind",
             representative."endsAt",
+            representative."campaignName",
             representative."hasCheaperCurrentVariant",
             ${admittedFlashVariantIds} AS "admittedFlashVariantIds",
             ${matchedVariantIds} AS "matchedVariantIds"
@@ -738,6 +747,7 @@ export function createFlashSaleCatalogRepository(
               sv."resolvedPrice" AS "sortPrice",
               sv."kind",
               sv."endsAt",
+              sv."campaignName",
               EXISTS (
                 SELECT 1
                 FROM "sale_variant_eligible" current_variant
@@ -830,6 +840,9 @@ export function createFlashSaleCatalogRepository(
           effectivePriceVnd: row.sortPrice,
           hasCheaperCurrentVariant: row.hasCheaperCurrentVariant,
           remainingMs: Math.max(0, row.endsAt.getTime() - now.getTime()),
+          ...(resolveFlashSaleBadgeVariant(row.campaignName) === "special-deal"
+            ? { badgeVariant: "special-deal" as const }
+            : {}),
         }),
       };
     }));

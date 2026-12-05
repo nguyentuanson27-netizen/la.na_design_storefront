@@ -726,4 +726,13 @@ test("a Flash Sale card ignores priceScopeVariantIds: its price is the represent
   const withScope = buildProductCardModel({ slug: "ao-dai", name: "Áo dài", variants, flashSale, priceScopeVariantIds: ["m"] });
   const without = buildProductCardModel({ slug: "ao-dai", name: "Áo dài", variants, flashSale });
   assert.equal(withScope.price.displayText, without.price.displayText);
+  assert.equal(without.flashSale?.badgeVariant, undefined);
+
+  const specialDeal = buildProductCardModel({
+    slug: "ao-dai",
+    name: "Áo dài",
+    variants,
+    flashSale: { ...flashSale, badgeVariant: "special-deal" },
+  });
+  assert.equal(specialDeal.flashSale?.badgeVariant, "special-deal");
 });

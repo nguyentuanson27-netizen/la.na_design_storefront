@@ -5,7 +5,13 @@
  * card's rules or invent its own.
  */
 
+import {
+  resolveFlashSaleBadgeVariant,
+  type FlashSaleBadgeVariant,
+} from "../../commerce/promotion-pricing.ts";
 import { COMPOSITE_PARENT_KIND_KEY } from "../../commerce/storefront-projection.ts";
+
+export { resolveFlashSaleBadgeVariant, type FlashSaleBadgeVariant };
 
 export type ProductUrgency = Readonly<{
   /** `null` when no Flash Sale prices a ready-stock variant of this product. */
@@ -18,6 +24,8 @@ export type ProductUrgency = Readonly<{
     remainingMs: number | null;
     /** Each Flash-priced variant's own campaign; a variant absent here is not on Flash Sale. */
     remainingMsByVariantId: Readonly<Record<string, number>>;
+    badgeVariant?: FlashSaleBadgeVariant;
+    badgeVariantByVariantId?: Readonly<Record<string, FlashSaleBadgeVariant>>;
   }> | null;
   lowStock: Readonly<{
     /** The product's "Còn x" total, under the card's rule; `null` says nothing. */
@@ -65,6 +73,43 @@ export function resolveFlashRemainingMs(
   if (flash === null || !selectionSpeaksForParent(selection)) return null;
   if (selection.variantId === null) return flash.remainingMs;
   return flash.remainingMsByVariantId[selection.variantId] ?? null;
+}
+
+/** Which badge treatment ("flash" vs golden-hour "special-deal") applies to the current selection. */
+export function resolveFlashBadgeVariant(
+  urgency: ProductUrgency,
+  selection: ProductUrgencySelection,
+): FlashSaleBadgeVariant {
+  const { flash } = urgency;
+  if (flash === null || !selectionSpeaksForParent(selection)) return "flash";
+  if (selection.variantId === null) return flash.badgeVariant ?? "flash";
+  return flash.badgeVariantByVariantId?.[selection.variantId] ?? "flash";
+}
+
+export function flashSaleBadgeLabel(variant: FlashSaleBadgeVariant | undefined): string {
+  return variant === "special-deal" ? "SPECIAL DEAL" : "FLASH SALE";
+}
+
+export type FlashSalePresentation = Readonly<{
+  remainingMs: number | null;
+  badgeVariant: FlashSaleBadgeVariant;
+  active: boolean;
+}>;
+
+/**
+ * Single selection-level decision shared by the PDP photograph badge and countdown strip:
+ * Flash Sale is shown only when the current selection resolves to an active Flash countdown and a
+ * struck price is visible on screen (so non-Flash variants and composite sub-kinds hide both).
+ */
+export function resolveFlashSalePresentation(
+  urgency: ProductUrgency,
+  selection: ProductUrgencySelection,
+  compareAtText: string | null,
+): FlashSalePresentation {
+  const remainingMs = resolveFlashRemainingMs(urgency, selection);
+  const badgeVariant = resolveFlashBadgeVariant(urgency, selection);
+  const active = remainingMs !== null && remainingMs > 0 && compareAtText !== null;
+  return Object.freeze({ remainingMs, badgeVariant, active });
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");
