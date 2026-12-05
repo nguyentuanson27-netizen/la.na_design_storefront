@@ -1,4 +1,5 @@
 import { resolveListPricePresentation } from "../../commerce/list-price.ts";
+import type { FlashSaleBadgeVariant } from "../../commerce/promotion-pricing.ts";
 import { selectRepresentativeOffers } from "../../commerce/representative-offers.ts";
 import {
   OUT_OF_STOCK_LABEL,
@@ -44,6 +45,7 @@ export type StorefrontFlashSalePresentation = Readonly<{
   hasCheaperCurrentVariant: boolean;
   /** Server-relative remaining duration. No browser wall-clock deadline is exposed. */
   remainingMs: number;
+  badgeVariant?: FlashSaleBadgeVariant;
 }>;
 
 export type ProductCardColorSwatch = Readonly<{
@@ -73,7 +75,11 @@ export type ProductCardModel = Readonly<{
     /** Whole percent for a sale badge, or `null` when no badge is shown. */
     discountPercent: number | null;
   }>;
-  flashSale: Readonly<{ remainingMs: number; countdownText: string | null }> | null;
+  flashSale: Readonly<{
+    remainingMs: number;
+    countdownText: string | null;
+    badgeVariant?: FlashSaleBadgeVariant;
+  }> | null;
   /**
    * Whether to show "Lẻ size - Chỉ còn ít". The copy states two stock facts, so both are proved from
    * the variants' `sellableStock` rather than assumed from the campaign: see `provesLastSizesLeft`.
@@ -394,6 +400,9 @@ export function buildProductCardModel(input: ProductCardModelInput): ProductCard
       ? Object.freeze({
           remainingMs: flashSale.remainingMs,
           countdownText: describeFlashCountdown(flashSale.remainingMs),
+          ...(flashSale.badgeVariant === "special-deal"
+            ? { badgeVariant: "special-deal" as const }
+            : {}),
         })
       : null,
     // Campaign membership alone is not enough: the copy is a stock claim, so stock must prove it,

@@ -10,7 +10,12 @@
  * discount. The representative is the cheapest such option, ties broken by id, exactly as there.
  */
 
-import type { ApplicablePromotionCampaign, PromotionPricingResult } from "./promotion-pricing.ts";
+import {
+  resolveFlashSaleBadgeVariant,
+  type ApplicablePromotionCampaign,
+  type FlashSaleBadgeVariant,
+  type PromotionPricingResult,
+} from "./promotion-pricing.ts";
 import { buildPromotionalStorefrontPricing } from "./storefront-promotion-projection.ts";
 import {
   buildStorefrontVariantOptions,
@@ -25,6 +30,7 @@ export type StorefrontListingFlashSale = Readonly<{
   hasCheaperCurrentVariant: boolean;
   /** Server-relative remaining duration. No browser wall-clock deadline is exposed. */
   remainingMs: number;
+  badgeVariant?: FlashSaleBadgeVariant;
 }>;
 
 type FlashSaleInput = Readonly<{
@@ -34,7 +40,13 @@ type FlashSaleInput = Readonly<{
   now: Date;
 }>;
 
-type FlashCandidate = Readonly<{ id: string; base: number; effective: number; endsAt: Date }>;
+type FlashCandidate = Readonly<{
+  id: string;
+  base: number;
+  effective: number;
+  endsAt: Date;
+  badgeVariant: FlashSaleBadgeVariant;
+}>;
 
 /** Every ready-stock option a Flash Sale prices, plus the options for sale it is compared against. */
 function collectFlashCandidates({ variants, productCapacity, campaignsByVariantId, now }: FlashSaleInput) {
@@ -73,6 +85,7 @@ function collectFlashCandidates({ variants, productCapacity, campaignsByVariantI
       base: pricing.basePriceVnd,
       effective: pricing.effectivePriceVnd,
       endsAt: promotion.endsAt,
+      badgeVariant: resolveFlashSaleBadgeVariant(promotion.name),
     });
   }
   return { forSale, candidates };
@@ -104,6 +117,9 @@ export function resolveStorefrontListingFlashSale(
       (option) => option.price !== null && option.price < cheapest,
     ),
     remainingMs: Math.max(0, representative.endsAt.getTime() - input.now.getTime()),
+    ...(representative.badgeVariant === "special-deal"
+      ? { badgeVariant: "special-deal" as const }
+      : {}),
   });
 }
 
@@ -122,6 +138,20 @@ export function resolveStorefrontFlashSaleRemainingByVariantId(
         candidate.id,
         Math.max(0, candidate.endsAt.getTime() - input.now.getTime()),
       ]),
+    ),
+  );
+}
+
+/** Per-variant badge variant for variants on Special Deal Flash Sales (`"flash"` omitted). */
+export function resolveStorefrontFlashSaleBadgeVariantsByVariantId(
+  input: FlashSaleInput,
+): Readonly<Record<string, FlashSaleBadgeVariant>> {
+  const { candidates } = collectFlashCandidates(input);
+  return Object.freeze(
+    Object.fromEntries(
+      candidates
+        .filter((candidate) => candidate.badgeVariant === "special-deal")
+        .map((candidate) => [candidate.id, candidate.badgeVariant]),
     ),
   );
 }

@@ -5,7 +5,13 @@
  * card's rules or invent its own.
  */
 
+import {
+  resolveFlashSaleBadgeVariant,
+  type FlashSaleBadgeVariant,
+} from "../../commerce/promotion-pricing.ts";
 import { COMPOSITE_PARENT_KIND_KEY } from "../../commerce/storefront-projection.ts";
+
+export { resolveFlashSaleBadgeVariant, type FlashSaleBadgeVariant };
 
 export type ProductUrgency = Readonly<{
   /** `null` when no Flash Sale prices a ready-stock variant of this product. */
@@ -18,6 +24,8 @@ export type ProductUrgency = Readonly<{
     remainingMs: number | null;
     /** Each Flash-priced variant's own campaign; a variant absent here is not on Flash Sale. */
     remainingMsByVariantId: Readonly<Record<string, number>>;
+    badgeVariant?: FlashSaleBadgeVariant;
+    badgeVariantByVariantId?: Readonly<Record<string, FlashSaleBadgeVariant>>;
   }> | null;
   lowStock: Readonly<{
     /** The product's "Còn x" total, under the card's rule; `null` says nothing. */
@@ -65,6 +73,21 @@ export function resolveFlashRemainingMs(
   if (flash === null || !selectionSpeaksForParent(selection)) return null;
   if (selection.variantId === null) return flash.remainingMs;
   return flash.remainingMsByVariantId[selection.variantId] ?? null;
+}
+
+/** Which badge treatment ("flash" vs golden-hour "special-deal") applies to the current selection. */
+export function resolveFlashBadgeVariant(
+  urgency: ProductUrgency,
+  selection: ProductUrgencySelection,
+): FlashSaleBadgeVariant {
+  const { flash } = urgency;
+  if (flash === null || !selectionSpeaksForParent(selection)) return "flash";
+  if (selection.variantId === null) return flash.badgeVariant ?? "flash";
+  return flash.badgeVariantByVariantId?.[selection.variantId] ?? "flash";
+}
+
+export function flashSaleBadgeLabel(variant: FlashSaleBadgeVariant | undefined): string {
+  return variant === "special-deal" ? "SPECIAL DEAL" : "FLASH SALE";
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");

@@ -41,6 +41,22 @@ export function isPromotionCampaignKind(value: unknown): value is PromotionCampa
   return (PROMOTION_CAMPAIGN_KINDS as readonly unknown[]).includes(value);
 }
 
+export type FlashSaleBadgeVariant = "flash" | "special-deal";
+
+export const GOLDEN_HOUR_FLASH_CAMPAIGN_PREFIX = "[Flash Sale Giờ Vàng]";
+
+/**
+ * Distinguishes golden-hour Special Deal Flash Sales from standard Flash Sales by campaign name
+ * so they reuse the Flash Sale countdown and stacking pipeline while wearing a dedicated badge.
+ */
+export function resolveFlashSaleBadgeVariant(
+  campaignName: string | null | undefined,
+): FlashSaleBadgeVariant {
+  return campaignName?.trimStart().startsWith(GOLDEN_HOUR_FLASH_CAMPAIGN_PREFIX)
+    ? "special-deal"
+    : "flash";
+}
+
 export type PromotionDiscountType = "PERCENTAGE" | "FIXED_PRICE";
 
 /**

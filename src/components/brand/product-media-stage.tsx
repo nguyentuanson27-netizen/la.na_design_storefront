@@ -12,6 +12,10 @@ import {
 
 import type { StorefrontProductMedia } from "@/commerce/product-media";
 import { pdpProductImageLoader } from "@/components/headless/pdp-image-loader";
+import {
+  flashSaleBadgeLabel,
+  type FlashSaleBadgeVariant,
+} from "@/components/headless/product-urgency";
 import { useDocumentLoaded } from "@/components/headless/use-document-loaded";
 import { useSnapTrack } from "@/components/headless/use-snap-track";
 import {
@@ -52,6 +56,7 @@ type BrandProductMediaStageProps = Readonly<{
   galleryIndexByVariantId: Readonly<Record<string, number>>;
   /** The product is on Flash Sale: the photograph carries the tag its card carries. */
   flashSale?: boolean;
+  flashBadgeVariant?: FlashSaleBadgeVariant;
   /**
    * A control that sits at the photograph's bottom centre (virtual try-on's "Thử đồ AI"). It is the
    * caller's to build and own; the stage only gives it a place that clears the Flash Sale tag (left),
@@ -66,6 +71,7 @@ export function BrandProductMediaStage({
   selectedVariantId,
   galleryIndexByVariantId,
   flashSale = false,
+  flashBadgeVariant = "flash",
   overlayAction = null,
 }: BrandProductMediaStageProps) {
   const t = useT();
@@ -430,11 +436,14 @@ export function BrandProductMediaStage({
         header overlays the top of the photograph and the counter holds the bottom right.
       */}
       {flashSale ? (
-        <span className="product-tag product-tag--flash pdp-flash-tag">
+        <span
+          className="product-tag product-tag--flash pdp-flash-tag"
+          data-flash-variant={flashBadgeVariant === "special-deal" ? "special-deal" : undefined}
+        >
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M13.5 2 4 13.5h6.5L9.5 22 20 9.5h-6.8L13.5 2Z" />
           </svg>
-          FLASH SALE
+          {flashSaleBadgeLabel(flashBadgeVariant)}
         </span>
       ) : null}
     </section>

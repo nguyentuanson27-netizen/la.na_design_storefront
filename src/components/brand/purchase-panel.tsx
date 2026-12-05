@@ -25,8 +25,10 @@ import {
 import { handleDrawerFocusTrap } from "@/components/headless/cart-drawer-model";
 import {
   describeLowStock,
+  flashSaleBadgeLabel,
   formatFlashClock,
   NO_PRODUCT_URGENCY,
+  resolveFlashBadgeVariant,
   resolveFlashRemainingMs,
   type FlashClock,
   type ProductUrgency,
@@ -394,6 +396,7 @@ export function PurchasePanelView({
   };
   const elapsedMs = useElapsedMs(urgency.flash);
   const flashRemainingMs = resolveFlashRemainingMs(urgency, urgencySelection);
+  const flashBadgeVariant = resolveFlashBadgeVariant(urgency, urgencySelection);
   const flashClock =
     flashRemainingMs === null || priceDisplay.compareAtText === null
       ? null
@@ -903,10 +906,13 @@ export function PurchasePanelView({
         className={flashClock === null ? "-mt-3 lg:mt-0" : "-mt-4 lg:mt-0"}
       >
         {flashClock === null ? null : (
-          <div className="pdp-flash-strip" data-pdp-flash="">
+          <div
+            className="pdp-flash-strip" data-pdp-flash=""
+            data-flash-variant={flashBadgeVariant === "special-deal" ? "special-deal" : undefined}
+          >
             <span className="pdp-flash-strip__label">
               <BoltIcon className="pdp-flash-strip__bolt" />
-              FLASH SALE
+              {flashSaleBadgeLabel(flashBadgeVariant)}
             </span>
             {/* The digits tick every second, so they are hidden from assistive technology; the
                 sentence beside them changes once a minute and is not a live region. */}
