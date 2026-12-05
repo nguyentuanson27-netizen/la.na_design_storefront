@@ -208,3 +208,41 @@ test("formatProductPromotionOfferLines splits bullet-separated tiers into clean 
     items: ["Giảm 5% đơn 2Tr", "Giảm 10% đơn 4Tr"],
   });
 });
+
+test("selectProductPromotionOffers expands ORDER_SUBTOTAL PERCENTAGE tiers into full Vietnamese lines", () => {
+  const orderTier = entry(
+    tierCampaign({
+      id: "order-tier",
+      name: "Giảm 5% / 7% / 10% tổng hóa đơn từ 2 / 3 / 4 triệu",
+      tierBasis: "ORDER_SUBTOTAL",
+      tierUnit: "PERCENTAGE",
+      tiers: [
+        { minQuantity: 2_000_000, discountValue: 5 },
+        { minQuantity: 3_000_000, discountValue: 7 },
+        { minQuantity: 4_000_000, discountValue: 10 },
+      ],
+    }),
+  );
+  const offers = selectProductPromotionOffers([orderTier], facts(), READY);
+  assert.deepEqual(offers, [
+    {
+      id: "order-tier",
+      kind: "TIER",
+      label: "Giảm 5% / 7% / 10% tổng hóa đơn từ 2 / 3 / 4 triệu",
+      lines: [
+        "Giảm 5% tổng hóa đơn khi mua đơn hàng có giá trị từ 2 triệu",
+        "Giảm 7% tổng hóa đơn khi mua đơn hàng có giá trị từ 3 triệu",
+        "Giảm 10% tổng hóa đơn khi mua đơn hàng có giá trị từ 4 triệu",
+      ],
+    },
+  ]);
+  assert.deepEqual(formatProductPromotionOfferLines(offers[0]!.label, offers[0]!.lines), {
+    multiline: true,
+    title: null,
+    items: [
+      "Giảm 5% tổng hóa đơn khi mua đơn hàng có giá trị từ 2 triệu",
+      "Giảm 7% tổng hóa đơn khi mua đơn hàng có giá trị từ 3 triệu",
+      "Giảm 10% tổng hóa đơn khi mua đơn hàng có giá trị từ 4 triệu",
+    ],
+  });
+});

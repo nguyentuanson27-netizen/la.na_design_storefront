@@ -225,7 +225,9 @@ function render(data: ProductRouteData, { t, campaignName }: RequestI18n) {
           {/* The same ticket as the voucher chips below, so promotions and vouchers read as one family.
               A promotion is not a voucher type: the discount ticket takes the neutral ink tone, the gift the mocha one. */}
           {data.promotionOffers.map((offer) => {
-            const formatted = formatProductPromotionOfferLines(campaignName(offer.label));
+            const localized = campaignName(offer.label);
+            const prebuilt = localized === offer.label ? offer.lines : undefined;
+            const formatted = formatProductPromotionOfferLines(localized, prebuilt);
             return (
               <li
                 key={offer.id}

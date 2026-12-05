@@ -37,6 +37,8 @@ export type ProductPromotionOffer = Readonly<{
   kind: "GIFT" | "TIER";
   /** The campaign's own name, the same words the cart's savings rows use ("Mua 5 giảm 10%"). */
   label: string;
+  /** Structured full lines when a tier ladder expands cleanly on the PDP offer ticket. */
+  lines?: readonly string[];
 }>;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -87,6 +89,30 @@ export function giftOptionVariantIds(campaigns: readonly ActiveGiftQuantityCampa
   ];
 }
 
+function formatOrderSubtotalThresholdVi(vnd: number): string {
+  if (vnd >= 1_000_000) {
+    const millions = vnd / 1_000_000;
+    const text = Number.isInteger(millions)
+      ? String(millions)
+      : millions.toFixed(1).replace(/\.0$/, "").replace(".", ",");
+    return `${text} triệu`;
+  }
+  return `${vnd.toLocaleString("vi-VN")}đ`;
+}
+
+function buildOrderSubtotalTierLines(
+  tiers: readonly Readonly<{ minQuantity: number; discountValue: number }>[],
+): readonly string[] {
+  return Object.freeze(
+    [...tiers]
+      .sort((a, b) => a.minQuantity - b.minQuantity)
+      .map(
+        (tier) =>
+          `Giảm ${tier.discountValue}% tổng hóa đơn khi mua đơn hàng có giá trị từ ${formatOrderSubtotalThresholdVi(tier.minQuantity)}`,
+      ),
+  );
+}
+
 /** The active campaigns that cover this product and can be honoured, in stack order. */
 export function selectProductPromotionOffers(
   campaigns: readonly ActiveGiftQuantityCampaign[],
@@ -105,7 +131,16 @@ export function selectProductPromotionOffers(
     } else {
       if (campaign.tierUnit === null || campaign.tierDiscountedUnits === null) continue;
       if (campaign.tiers.length === 0) continue;
-      offers.push({ id: campaign.id, kind: "TIER", label });
+      if (campaign.tierBasis === "ORDER_SUBTOTAL" && campaign.tierUnit === "PERCENTAGE") {
+        offers.push({
+          id: campaign.id,
+          kind: "TIER",
+          label,
+          lines: buildOrderSubtotalTierLines(campaign.tiers),
+        });
+      } else {
+        offers.push({ id: campaign.id, kind: "TIER", label });
+      }
     }
     if (offers.length === MAX_PRODUCT_PROMOTION_OFFERS) break;
   }
@@ -117,11 +152,16 @@ export type ProductPromotionOfferDisplay =
   | Readonly<{ multiline: true; title: string | null; items: readonly string[] }>;
 
 /**
- * Formats a campaign's own name into clean multi-line parts on the PDP offer ticket when it
- * lists multiple bullet-separated tiers (`·`) or explicit line breaks, without changing short
- * single-clause names.
+ * Formats a campaign's own name (or pre-built tier lines) into clean multi-line parts on the PDP
+ * offer ticket, without changing short single-clause names.
  */
-export function formatProductPromotionOfferLines(rawLabel: string): ProductPromotionOfferDisplay {
+export function formatProductPromotionOfferLines(
+  rawLabel: string,
+  prebuiltLines?: readonly string[],
+): ProductPromotionOfferDisplay {
+  if (prebuiltLines && prebuiltLines.length > 0) {
+    return { multiline: true, title: null, items: prebuiltLines };
+  }
   const trimmed = rawLabel.trim();
   if (trimmed.includes("\n")) {
     const rawLines = trimmed
