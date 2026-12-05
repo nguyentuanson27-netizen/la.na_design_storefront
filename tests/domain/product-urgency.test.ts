@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import type { ApplicablePromotionCampaign } from "../../src/commerce/promotion-pricing.ts";
@@ -11,10 +12,21 @@ import {
   formatFlashClock,
   NO_PRODUCT_URGENCY,
   resolveFlashRemainingMs,
+  resolveFlashSalePresentation,
   type ProductUrgency,
 } from "../../src/components/headless/product-urgency.ts";
-import { COMPOSITE_PARENT_KIND_KEY } from "../../src/commerce/storefront-projection.ts";
+import {
+  COMPOSITE_PARENT_KIND_KEY,
+  type StorefrontProjectionOption,
+} from "../../src/commerce/storefront-projection.ts";
+import {
+  resolveInitialVariantSelection,
+  resolveSelectionAfterKindChange,
+  resolveSelectionAfterSizeChange,
+  resolveVariantSelectionView,
+} from "../../src/components/headless/variant-selection-model.ts";
 import { buildProductUrgency } from "../../src/routes/product-model.ts";
+import { withFixtureAvailability } from "../fixtures/storefront-projection-option.ts";
 
 /** The product page's Flash Sale countdown and "Còn x", decided from the card's own rules. */
 
@@ -197,4 +209,178 @@ test("a composite's other kinds never carry the parent set's countdown or stock"
     assert.equal(resolveFlashRemainingMs(urgency, step.selection), step.flash, JSON.stringify(step.selection));
     assert.equal(describeLowStock(urgency, step.selection), step.stock, JSON.stringify(step.selection));
   }
+});
+
+function projectionOption(
+  overrides: Partial<StorefrontProjectionOption> = {},
+): StorefrontProjectionOption {
+  return withFixtureAvailability({
+    id: "variant-1",
+    pancakeVariationId: "pancake-1",
+    kindKey: null,
+    kindLabel: null,
+    color: null,
+    size: "S",
+    price: 429_000,
+    basePriceVnd: null,
+    isDiscounted: false,
+    purchasable: true,
+    isPreorderSale: false,
+    unavailableReason: null,
+    ...overrides,
+  });
+}
+
+test("PDP badge and countdown hide together when switching from a Special Deal size to a non-Flash size", () => {
+  const urgency = buildProductUrgency({
+    variants: [variant("v-s", "S", 3), variant("v-m", "M", 3)],
+    productCapacity: STANDARD_STANDALONE_CAPACITY,
+    campaignsByVariantId: new Map([
+      ["v-s", [{ ...flash(2 * HOUR, "golden-1"), name: "[Flash Sale Giờ Vàng] S" }]],
+    ]),
+    now,
+  });
+  const options = [
+    projectionOption({
+      id: "v-s",
+      size: "S",
+      price: 49_000,
+      basePriceVnd: 429_000,
+      isDiscounted: true,
+    }),
+    projectionOption({
+      id: "v-m",
+      size: "M",
+      price: 429_000,
+      basePriceVnd: null,
+      isDiscounted: false,
+    }),
+  ];
+
+  let selection = resolveInitialVariantSelection(options);
+  const flashFor = (current: typeof selection) => {
+    const view = resolveVariantSelectionView({ options, productLevelOptions: options, selection: current });
+    return resolveFlashSalePresentation(
+      urgency,
+      { kindKey: current.kindKey, variantId: view.selectedVariantId, size: current.size },
+      view.priceDisplay.compareAtText,
+    );
+  };
+
+  assert.deepEqual(
+    { active: flashFor(selection).active, badgeVariant: flashFor(selection).badgeVariant },
+    { active: true, badgeVariant: "special-deal" },
+  );
+
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "S" });
+  assert.deepEqual(
+    { active: flashFor(selection).active, badgeVariant: flashFor(selection).badgeVariant },
+    { active: true, badgeVariant: "special-deal" },
+  );
+
+  // Switching to M (not in Flash Sale) must hide both the countdown and photograph badge instead
+  // of falling back to "FLASH SALE".
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "M" });
+  assert.equal(flashFor(selection).active, false);
+
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "S" });
+  assert.deepEqual(
+    { active: flashFor(selection).active, badgeVariant: flashFor(selection).badgeVariant },
+    { active: true, badgeVariant: "special-deal" },
+  );
+});
+
+test("composite PDP badge and countdown hide on non-Flash parent size and on child sub-kinds", () => {
+  const urgency = buildProductUrgency({
+    variants: [variant("set-s", "S", 2), variant("set-m", "M", 2)],
+    productCapacity: { ...STANDARD_STANDALONE_CAPACITY, isComposite: true, sharesComponents: false },
+    campaignsByVariantId: new Map([
+      ["set-s", [{ ...flash(2 * HOUR, "golden-set"), name: "[Flash Sale Giờ Vàng] Set" }]],
+    ]),
+    now,
+  });
+  const parentOptions = [
+    projectionOption({
+      id: "set-s",
+      kindKey: COMPOSITE_PARENT_KIND_KEY,
+      kindLabel: "FULL SET",
+      size: "S",
+      price: 49_000,
+      basePriceVnd: 429_000,
+      isDiscounted: true,
+    }),
+    projectionOption({
+      id: "set-m",
+      kindKey: COMPOSITE_PARENT_KIND_KEY,
+      kindLabel: "FULL SET",
+      size: "M",
+      price: 429_000,
+      basePriceVnd: null,
+      isDiscounted: false,
+    }),
+  ];
+  const childOptions = [
+    projectionOption({
+      id: "ao-s",
+      kindKey: "ao-le",
+      kindLabel: "ÁO LẺ",
+      size: "S",
+      price: 199_000,
+      basePriceVnd: 250_000,
+      isDiscounted: true,
+    }),
+  ];
+  const options = [...parentOptions, ...childOptions];
+
+  let selection = resolveInitialVariantSelection(options);
+  const flashFor = (current: typeof selection) => {
+    const view = resolveVariantSelectionView({
+      options,
+      productLevelOptions: parentOptions,
+      selection: current,
+    });
+    return resolveFlashSalePresentation(
+      urgency,
+      { kindKey: current.kindKey, variantId: view.selectedVariantId, size: current.size },
+      view.priceDisplay.compareAtText,
+    );
+  };
+
+  assert.equal(flashFor(selection).active, true);
+  assert.equal(flashFor(selection).badgeVariant, "special-deal");
+
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "S" });
+  assert.equal(flashFor(selection).active, true);
+  assert.equal(flashFor(selection).badgeVariant, "special-deal");
+
+  // Parent set size M is not on Flash Sale.
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "M" });
+  assert.equal(flashFor(selection).active, false);
+
+  // Child sub-kind ("ÁO LẺ"), even with a discounted PROMOTION, never shows the set's Flash badge or countdown.
+  selection = resolveSelectionAfterKindChange({ options, selection, kindKey: "ao-le" });
+  assert.equal(flashFor(selection).active, false);
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "S" });
+  assert.equal(flashFor(selection).active, false);
+
+  // Returning to FULL SET restores the Flash Sale badge when back on size S.
+  selection = resolveSelectionAfterKindChange({ options, selection, kindKey: COMPOSITE_PARENT_KIND_KEY });
+  selection = resolveSelectionAfterSizeChange({ options, selection, size: "S" });
+  assert.equal(flashFor(selection).active, true);
+  assert.equal(flashFor(selection).badgeVariant, "special-deal");
+});
+
+test("PDP photograph stage and purchase panel both gate Flash visibility on resolveFlashSalePresentation", () => {
+  const detailSource = readFileSync(
+    new URL("../../src/components/brand/product-detail.tsx", import.meta.url),
+    "utf8",
+  );
+  const panelSource = readFileSync(
+    new URL("../../src/components/brand/purchase-panel.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(detailSource, /resolveFlashSalePresentation/);
+  assert.doesNotMatch(detailSource, /flashSale=\{urgency\.flash\s*!==\s*null\}/);
+  assert.match(panelSource, /resolveFlashSalePresentation/);
 });

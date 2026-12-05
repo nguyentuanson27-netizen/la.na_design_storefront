@@ -28,8 +28,7 @@ import {
   flashSaleBadgeLabel,
   formatFlashClock,
   NO_PRODUCT_URGENCY,
-  resolveFlashBadgeVariant,
-  resolveFlashRemainingMs,
+  resolveFlashSalePresentation,
   type FlashClock,
   type ProductUrgency,
 } from "@/components/headless/product-urgency";
@@ -395,10 +394,13 @@ export function PurchasePanelView({
     size: selection.size,
   };
   const elapsedMs = useElapsedMs(urgency.flash);
-  const flashRemainingMs = resolveFlashRemainingMs(urgency, urgencySelection);
-  const flashBadgeVariant = resolveFlashBadgeVariant(urgency, urgencySelection);
+  const {
+    remainingMs: flashRemainingMs,
+    badgeVariant: flashBadgeVariant,
+    active: flashSaleActive,
+  } = resolveFlashSalePresentation(urgency, urgencySelection, priceDisplay.compareAtText);
   const flashClock =
-    flashRemainingMs === null || priceDisplay.compareAtText === null
+    !flashSaleActive || flashRemainingMs === null
       ? null
       : formatFlashClock(flashRemainingMs - elapsedMs);
   const lowStockLabel = describeLowStock(urgency, urgencySelection);

@@ -90,6 +90,28 @@ export function flashSaleBadgeLabel(variant: FlashSaleBadgeVariant | undefined):
   return variant === "special-deal" ? "SPECIAL DEAL" : "FLASH SALE";
 }
 
+export type FlashSalePresentation = Readonly<{
+  remainingMs: number | null;
+  badgeVariant: FlashSaleBadgeVariant;
+  active: boolean;
+}>;
+
+/**
+ * Single selection-level decision shared by the PDP photograph badge and countdown strip:
+ * Flash Sale is shown only when the current selection resolves to an active Flash countdown and a
+ * struck price is visible on screen (so non-Flash variants and composite sub-kinds hide both).
+ */
+export function resolveFlashSalePresentation(
+  urgency: ProductUrgency,
+  selection: ProductUrgencySelection,
+  compareAtText: string | null,
+): FlashSalePresentation {
+  const remainingMs = resolveFlashRemainingMs(urgency, selection);
+  const badgeVariant = resolveFlashBadgeVariant(urgency, selection);
+  const active = remainingMs !== null && remainingMs > 0 && compareAtText !== null;
+  return Object.freeze({ remainingMs, badgeVariant, active });
+}
+
 const pad = (value: number) => String(value).padStart(2, "0");
 
 export type FlashClock = Readonly<{
