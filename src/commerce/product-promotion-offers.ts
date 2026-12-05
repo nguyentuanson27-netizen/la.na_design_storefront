@@ -111,3 +111,49 @@ export function selectProductPromotionOffers(
   }
   return Object.freeze(offers);
 }
+
+export type ProductPromotionOfferDisplay =
+  | Readonly<{ multiline: false; text: string }>
+  | Readonly<{ multiline: true; title: string | null; items: readonly string[] }>;
+
+/**
+ * Formats a campaign's own name into clean multi-line parts on the PDP offer ticket when it
+ * lists multiple bullet-separated tiers (`·`) or explicit line breaks, without changing short
+ * single-clause names.
+ */
+export function formatProductPromotionOfferLines(rawLabel: string): ProductPromotionOfferDisplay {
+  const trimmed = rawLabel.trim();
+  if (trimmed.includes("\n")) {
+    const rawLines = trimmed
+      .split(/\r?\n+/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (rawLines.length > 1) {
+      const first = rawLines[0]!;
+      if (first.endsWith(":")) {
+        return { multiline: true, title: first.slice(0, -1).trim() || null, items: rawLines.slice(1) };
+      }
+      return { multiline: true, title: null, items: rawLines };
+    }
+  }
+
+  if (trimmed.includes("·")) {
+    const colonIdx = trimmed.indexOf(":");
+    const dotIdx = trimmed.indexOf("·");
+    let title: string | null = null;
+    let body = trimmed;
+    if (colonIdx > 0 && colonIdx < dotIdx) {
+      title = trimmed.slice(0, colonIdx).trim() || null;
+      body = trimmed.slice(colonIdx + 1);
+    }
+    const items = body
+      .split("·")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (items.length > 1) {
+      return { multiline: true, title, items };
+    }
+  }
+
+  return { multiline: false, text: rawLabel };
+}

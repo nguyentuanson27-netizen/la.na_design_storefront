@@ -14,6 +14,7 @@ import {
   stripReplacesFeedbackLink,
 } from "@/components/headless/customer-photo-strip-model";
 import { PRODUCT_REVIEW_PHOTOS_ANCHOR } from "@/components/headless/product-review-model";
+import { formatProductPromotionOfferLines } from "@/commerce/product-promotion-offers";
 import { VoucherTeaserChips } from "@/components/brand/voucher-teaser-chips";
 import { VoucherIcon } from "@/components/brand/voucher-icons";
 import type { PurchaseAssuranceItem } from "@/routes/evergreen-model";
@@ -223,15 +224,31 @@ function render(data: ProductRouteData, { t, campaignName }: RequestI18n) {
         <ul aria-label={t("Ưu đãi áp dụng")} className="mt-3 flex flex-col items-start gap-2" data-pdp-offers="">
           {/* The same ticket as the voucher chips below, so promotions and vouchers read as one family.
               A promotion is not a voucher type: the discount ticket takes the neutral ink tone, the gift the mocha one. */}
-          {data.promotionOffers.map((offer) => (
-            <li
-              key={offer.id}
-              className={`voucher-chip voucher-tone ${offer.kind === "GIFT" ? "voucher-tone--mocha" : "voucher-tone--ink"}`}
-            >
-              <span className="voucher-chip__icon"><VoucherIcon name={offer.kind === "GIFT" ? "gift" : "tag"} /></span>
-              <span className="voucher-chip__text">{campaignName(offer.label)}</span>
-            </li>
-          ))}
+          {data.promotionOffers.map((offer) => {
+            const formatted = formatProductPromotionOfferLines(campaignName(offer.label));
+            return (
+              <li
+                key={offer.id}
+                className={`voucher-chip voucher-tone ${offer.kind === "GIFT" ? "voucher-tone--mocha" : "voucher-tone--ink"}`}
+              >
+                <span className="voucher-chip__icon"><VoucherIcon name={offer.kind === "GIFT" ? "gift" : "tag"} /></span>
+                {formatted.multiline ? (
+                  <span className="voucher-chip__text voucher-chip__text--offers">
+                    {formatted.title ? <b>{formatted.title}</b> : null}
+                    <span className="voucher-chip__offer-list">
+                      {formatted.items.map((item, idx) => (
+                        <span key={`${idx}-${item}`} className="voucher-chip__offer-item">
+                          {item}
+                        </span>
+                      ))}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="voucher-chip__text">{formatted.text}</span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {/* Voucher teaser: states the voucher's own conditions only; whether a cart qualifies is decided in the cart. */}

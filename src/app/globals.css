@@ -3628,6 +3628,10 @@ body:has(.admin-shell) .zalo-fab {
   .voucher-chip__icon { display: grid; place-items: center; width: 2.25rem; flex: none; background: var(--vc, #9a4a32); color: #fff; }
   .voucher-chip__icon > svg { width: 1.125rem; height: 1.125rem; }
   .voucher-chip__text { margin-left: -1px; border-left: 1.5px dashed rgba(59, 34, 25, 0.22); padding: 0.4375rem 0.75rem 0.4375rem 0.875rem; font-size: 0.8125rem; font-weight: 600; line-height: 1.35; }
+  .voucher-chip__text--offers { display: flex; flex-direction: column; gap: 0.25rem; padding-block: 0.5rem; }
+  .voucher-chip__offer-list { display: flex; flex-direction: column; gap: 0.125rem; font-size: 0.8125rem; font-weight: 500; line-height: 1.35; color: rgba(59, 34, 25, 0.88); }
+  .voucher-chip__offer-item { display: flex; align-items: baseline; gap: 0.375rem; }
+  .voucher-chip__offer-item::before { content: "•"; color: var(--vc, #3b2219); font-weight: 700; flex: none; }
 
   /* the PDP teaser's chips: toggle buttons with a title over a short condition */
   .voucher-chip__text--stack { display: grid; align-content: center; font-weight: 400; white-space: nowrap; }

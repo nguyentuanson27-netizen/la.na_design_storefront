@@ -6,6 +6,7 @@ import type { ScopeConfig } from "../../src/commerce/gift-quantity-scope.ts";
 import {
   areProductPromotionOffersOpen,
   campaignsCoveringProduct,
+  formatProductPromotionOfferLines,
   giftOptionVariantIds,
   isReadyGiftOption,
   selectProductPromotionOffers,
@@ -181,4 +182,29 @@ test("only campaigns covering the product are kept, so their gifts alone are rea
   assert.deepEqual(kept.map(({ campaign }) => campaign.id), ["covering"]);
   assert.deepEqual(giftOptionVariantIds(kept), ["gift-variant"], "the other campaign's gift is never looked up");
   assert.deepEqual(campaignsCoveringProduct([elsewhere], facts(["aoDai"])), []);
+});
+
+test("formatProductPromotionOfferLines splits bullet-separated tiers into clean lines", () => {
+  assert.deepEqual(formatProductPromotionOfferLines("Mua 2 giảm 10%"), {
+    multiline: false,
+    text: "Mua 2 giảm 10%",
+  });
+  assert.deepEqual(
+    formatProductPromotionOfferLines("Sale T12: Giảm 5% đơn từ 2Tr · Giảm 7% đơn từ 3Tr · Giảm 10% đơn từ 4Tr"),
+    {
+      multiline: true,
+      title: "Sale T12",
+      items: ["Giảm 5% đơn từ 2Tr", "Giảm 7% đơn từ 3Tr", "Giảm 10% đơn từ 4Tr"],
+    },
+  );
+  assert.deepEqual(formatProductPromotionOfferLines("Giảm 5% đơn 2Tr · Giảm 10% đơn 4Tr"), {
+    multiline: true,
+    title: null,
+    items: ["Giảm 5% đơn 2Tr", "Giảm 10% đơn 4Tr"],
+  });
+  assert.deepEqual(formatProductPromotionOfferLines("Sale T12:\nGiảm 5% đơn 2Tr\nGiảm 10% đơn 4Tr"), {
+    multiline: true,
+    title: "Sale T12",
+    items: ["Giảm 5% đơn 2Tr", "Giảm 10% đơn 4Tr"],
+  });
 });
