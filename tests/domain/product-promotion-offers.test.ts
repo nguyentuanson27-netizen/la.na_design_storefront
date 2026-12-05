@@ -230,9 +230,9 @@ test("selectProductPromotionOffers expands ORDER_SUBTOTAL PERCENTAGE tiers into 
       kind: "TIER",
       label: "Giảm 5% / 7% / 10% tổng hóa đơn từ 2 / 3 / 4 triệu",
       lines: [
-        "Giảm 5% tổng hóa đơn khi mua đơn hàng có giá trị từ 2 triệu",
-        "Giảm 7% tổng hóa đơn khi mua đơn hàng có giá trị từ 3 triệu",
-        "Giảm 10% tổng hóa đơn khi mua đơn hàng có giá trị từ 4 triệu",
+        "Giảm 5% tổng hóa đơn khi mua đơn từ 2 triệu",
+        "Giảm 7% tổng hóa đơn khi mua đơn từ 3 triệu",
+        "Giảm 10% tổng hóa đơn khi mua đơn từ 4 triệu",
       ],
     },
   ]);
@@ -240,9 +240,9 @@ test("selectProductPromotionOffers expands ORDER_SUBTOTAL PERCENTAGE tiers into 
     multiline: true,
     title: null,
     items: [
-      "Giảm 5% tổng hóa đơn khi mua đơn hàng có giá trị từ 2 triệu",
-      "Giảm 7% tổng hóa đơn khi mua đơn hàng có giá trị từ 3 triệu",
-      "Giảm 10% tổng hóa đơn khi mua đơn hàng có giá trị từ 4 triệu",
+      "Giảm 5% tổng hóa đơn khi mua đơn từ 2 triệu",
+      "Giảm 7% tổng hóa đơn khi mua đơn từ 3 triệu",
+      "Giảm 10% tổng hóa đơn khi mua đơn từ 4 triệu",
     ],
   });
 });

@@ -108,7 +108,7 @@ function buildOrderSubtotalTierLines(
       .sort((a, b) => a.minQuantity - b.minQuantity)
       .map(
         (tier) =>
-          `Giảm ${tier.discountValue}% tổng hóa đơn khi mua đơn hàng có giá trị từ ${formatOrderSubtotalThresholdVi(tier.minQuantity)}`,
+          `Giảm ${tier.discountValue}% tổng hóa đơn khi mua đơn từ ${formatOrderSubtotalThresholdVi(tier.minQuantity)}`,
       ),
   );
 }
