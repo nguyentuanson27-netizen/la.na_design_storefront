@@ -1365,11 +1365,11 @@ main nav[aria-label="Breadcrumb"] a {
 }
 
 .product-tag--flash[data-flash-variant="special-deal"] {
-  background: linear-gradient(115deg, #ff7b00 0%, #ff4500 40%, #ea1c00 76%, #cc0000 100%);
-  text-shadow: 0 1px 1.5px rgba(105, 8, 0, 0.55);
+  background: linear-gradient(115deg, #c83200 0%, #bd2600 40%, #b01500 76%, #9e0800 100%);
+  text-shadow: 0 1px 1.5px rgba(85, 6, 0, 0.55);
   box-shadow:
-    0 1px 4px rgba(234, 28, 0, 0.45),
-    0 0 0 1px rgba(255, 224, 185, 0.28) inset;
+    0 1px 4px rgba(216, 44, 0, 0.45),
+    0 0 0 1px rgba(255, 168, 76, 0.42) inset;
 }
 
 .product-tag--flash::after {
@@ -1571,16 +1571,25 @@ main nav[aria-label="Breadcrumb"] a {
 }
 
 .pdp-flash-strip[data-flash-variant="special-deal"] {
-  background: linear-gradient(110deg, #ff7b00 0%, #ff4500 36%, #ea1c00 72%, #cc0000 100%);
-  box-shadow: 0 2px 8px rgba(234, 28, 0, 0.38);
+  background: linear-gradient(110deg, #c83200 0%, #bd2600 38%, #b01500 74%, #9e0800 100%);
+  box-shadow:
+    0 2px 8px rgba(200, 36, 0, 0.4),
+    inset 0 1px 0 rgba(255, 168, 76, 0.45);
 }
 
 .pdp-flash-strip[data-flash-variant="special-deal"] .pdp-flash-strip__label {
-  text-shadow: 0 1px 1.5px rgba(105, 8, 0, 0.55);
+  text-shadow: 0 1px 1.5px rgba(85, 6, 0, 0.55);
 }
 
 .pdp-flash-strip[data-flash-variant="special-deal"] .pdp-flash-strip__digits b {
-  color: #d50000;
+  color: #b80000;
+}
+
+@media (max-width: 379px) {
+  .pdp-flash-strip[data-flash-variant="special-deal"] .pdp-flash-strip__label {
+    letter-spacing: 0.02em;
+    font-size: 0.6875rem;
+  }
 }
 
 /* Xả hàng lẻ size: a warm sand tag with an espresso outline, so it reads as "last pieces" without
