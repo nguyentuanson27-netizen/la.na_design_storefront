@@ -14,6 +14,7 @@ import { expect, test, type Page, type Request } from "@playwright/test";
 
 import { prisma } from "../../src/db/prisma.ts";
 import { BUYER_AXE_TAGS } from "./axe-tags";
+import { OPTIMIZED_IMAGE_ROUTE } from "./image-routes";
 import { NEXT_SERVER_COMMAND, nextServerEnv } from "./next-server-mode";
 
 const HOST = "127.0.0.1";
@@ -32,6 +33,11 @@ const setFlashId = `pdp-flash-set-campaign-${runId}`;
 const topPromotionId = `pdp-flash-top-promotion-${runId}`;
 const campaignIds = [promotionId, flashId, setFlashId, topPromotionId];
 const HOUR = 60 * 60_000;
+const FIXTURE_IMAGE_URL = "https://content.pancake.vn/1/2/3/4/pdp-flash.jpg";
+const FIXTURE_IMAGE_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+  "base64",
+);
 
 let server: ChildProcess | undefined;
 let serverOutput = "";
@@ -88,6 +94,7 @@ async function seedCompositeSet(now: Date) {
         pancakeProductId: externalId,
         slug: productSlug,
         name,
+        primaryImageUrl: FIXTURE_IMAGE_URL,
         isPresent: true,
         isActive,
         syncedAt: now,
@@ -108,6 +115,7 @@ async function seedCompositeSet(now: Date) {
           size,
           pancakeRetailPrice: price,
           pancakeRetailPriceAfterDiscount: price,
+          pancakeImageUrls: [FIXTURE_IMAGE_URL],
           isPresent: true,
           isActive: true,
           syncedAt: now,
@@ -196,6 +204,7 @@ test.beforeAll(async () => {
       pancakeProductId: productExternalId,
       slug,
       name: `PDP Flash Set ${runId}`,
+      primaryImageUrl: FIXTURE_IMAGE_URL,
       isPresent: true,
       isActive: true,
       syncedAt: now,
@@ -210,6 +219,7 @@ test.beforeAll(async () => {
         size,
         pancakeRetailPrice: 300_000,
         pancakeRetailPriceAfterDiscount: 300_000,
+        pancakeImageUrls: [FIXTURE_IMAGE_URL],
         isPresent: true,
         isActive: true,
         syncedAt: now,
@@ -299,6 +309,15 @@ test.afterAll(async () => {
   await stopServer();
   await cleanup();
   await prisma.$disconnect();
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.route(OPTIMIZED_IMAGE_ROUTE, (route) =>
+    route.fulfill({ contentType: "image/png", body: FIXTURE_IMAGE_BYTES }),
+  );
+  await page.route("https://content.pancake.vn/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: FIXTURE_IMAGE_BYTES }),
+  );
 });
 
 test("the countdown speaks only for a Flash price on screen", async ({ page }) => {
