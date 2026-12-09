@@ -61,9 +61,9 @@ data licence's attribution duty. Section 3 of the LITE licence agreement
 database used on a website: *"[Product Name] uses the IP2Location LITE database for
 <a href="https://www.ip2location.com">IP geolocation</a>."*, placed in the site footer, an About page, a credits page or
 technical documentation, in a standard body font of at least 10px, not hidden, and as a plain crawlable link (no
-`nofollow`/`sponsored`/`ugc`, no redirect). The footer of every page carries exactly that statement, with the product
-name from Brand Config, in English on `/en/*` and translated on the Vietnamese pages (`src/components/brand/site-footer.tsx`,
-`.footer-meta` is 0.7rem, about 11px). The licence text on the vendor's site is the authority; it is not dated, so whether
+`nofollow`/`sponsored`/`ugc`, no redirect). The end of the About page carries exactly that statement, with the product
+name from Brand Config, in English on `/en/about` and translated on `/about` (`src/app/about/page.tsx`, 12px `text-xs`,
+rather than repeating it in every page footer). The licence text on the vendor's site is the authority; it is not dated, so whether
 a newer version binds the snapshot bundled in `ip3country@5.0.0` is a question the owner can settle with the vendor.
 If the data source is ever replaced (a paid IP2Location database, a CDN country header) this line goes with it.
 

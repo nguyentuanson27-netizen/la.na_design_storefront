@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { lookupCountry, readIpv4 } from "../../src/i18n/geo-country.ts";
 import { GEO_REDIRECT_COOKIE, planGeoRedirect } from "../../src/i18n/geo-redirect.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 const CHROME =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -147,4 +152,15 @@ test("lookupCountry reads the table for IPv4 and gives up on everything else", (
   assert.equal(lookupCountry("999.1.1.1"), null);
   assert.equal(readIpv4("1.2.3.4"), "1.2.3.4");
   assert.equal(readIpv4("::1"), null);
+});
+
+test("IP2Location LITE attribution sits at the end of /about with a plain link rather than the global footer", () => {
+  const footerSource = readFileSync(path.join(REPO_ROOT, "src/components/brand/site-footer.tsx"), "utf8");
+  const aboutSource = readFileSync(path.join(REPO_ROOT, "src/app/about/page.tsx"), "utf8");
+
+  assert.doesNotMatch(footerSource, /ip2location/i);
+  assert.match(aboutSource, /href="https:\/\/www\.ip2location\.com"/);
+  assert.match(aboutSource, /sử dụng cơ sở dữ liệu IP2Location LITE cho/);
+  assert.match(aboutSource, /định vị địa lý theo IP/);
+  assert.doesNotMatch(aboutSource, /rel=["'][^"']*nofollow/i);
 });
