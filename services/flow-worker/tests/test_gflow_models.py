@@ -14,12 +14,55 @@ from flow_worker.server import TRY_ON_PROMPT
 PERSON_ID = "11111111-1111-4111-8111-111111111111"
 GARMENT_ID = "22222222-2222-4222-8222-222222222222"
 MISSING_ID = "77777777-7777-4777-8777-777777777777"
-FLOW_MENU = ("Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "Nano Banana 2 Lite")
+FLOW_MENU = ("Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana 3")
 
 HAS_GFLOW = importlib.util.find_spec("gflow_cli") is not None
 HAS_PLAYWRIGHT = importlib.util.find_spec("playwright") is not None
 if os.environ.get("FLOW_REQUIRE_BROWSER_TESTS") and not (HAS_GFLOW and HAS_PLAYWRIGHT):
     raise RuntimeError("FLOW_REQUIRE_BROWSER_TESTS is set but gflow-cli or playwright is missing")
+
+
+_SAVED_PATCHES = None
+
+
+def setUpModule():
+    global _SAVED_PATCHES
+    if not HAS_GFLOW:
+        return
+    from gflow_cli.api.transports import migrated_composer as mc
+
+    _SAVED_PATCHES = {
+        "select_image_model": mc.MigratedComposer._select_image_model,
+        "apply_image_settings": mc.MigratedComposer.apply_image_settings,
+        "exit_agent_mode": mc.MigratedComposer._exit_agent_mode,
+        "ensure_editor": mc.MigratedComposer.ensure_editor,
+        "send_prompt": mc.MigratedComposer.send_prompt,
+        "mention_by_name": mc.MigratedComposer._mention_by_name,
+        "clear_composer": mc.MigratedComposer.clear_composer,
+        "submit_refusal": mc._submit_refusal,
+        "image_body_problem": mc._image_body_problem,
+        "matchers": dict(mc.IMAGE_MODEL_MENU_MATCHERS),
+    }
+
+
+def tearDownModule():
+    if not HAS_GFLOW or _SAVED_PATCHES is None:
+        return
+    from gflow_cli.api.transports import migrated_composer as mc
+
+    mc.MigratedComposer._select_image_model = _SAVED_PATCHES["select_image_model"]
+    mc.MigratedComposer.apply_image_settings = _SAVED_PATCHES["apply_image_settings"]
+    mc.MigratedComposer._exit_agent_mode = _SAVED_PATCHES["exit_agent_mode"]
+    mc.MigratedComposer.ensure_editor = _SAVED_PATCHES["ensure_editor"]
+    mc.MigratedComposer.send_prompt = _SAVED_PATCHES["send_prompt"]
+    mc.MigratedComposer._mention_by_name = _SAVED_PATCHES["mention_by_name"]
+    mc.MigratedComposer.clear_composer = _SAVED_PATCHES["clear_composer"]
+    mc._submit_refusal = _SAVED_PATCHES["submit_refusal"]
+    mc._image_body_problem = _SAVED_PATCHES["image_body_problem"]
+    mc.IMAGE_MODEL_MENU_MATCHERS.clear()
+    mc.IMAGE_MODEL_MENU_MATCHERS.update(_SAVED_PATCHES["matchers"])
+    gflow_models._installed = False
+    gflow_prompt_guard._installed = False
 
 
 def install_like_the_worker() -> None:
@@ -81,6 +124,15 @@ class ModelKeyAndQuotaDetailTest(unittest.TestCase):
         self.assertIsNone(gflow_models.quota_refusal_detail("ogiZ0b", 7, ("PUBLIC_ERROR_UNUSUAL_ACTIVITY",)))
         self.assertIsNone(gflow_models.quota_refusal_detail("MZZa6b", 8, ()))
 
+    def test_nano_banana_3_wire_key_accepts_beluga_thinking_and_rejects_others(self):
+        problem = gflow_models.nano_banana_3_body_problem
+        self.assertIsNone(problem(submit_body("BELUGA_THINKING_MED")))
+        self.assertIsNone(problem(submit_body("BELUGA_THINKING_LOW")))
+        self.assertIsNotNone(problem(submit_body("BELUGA")))
+        self.assertIsNotNone(problem(submit_body("GEM_PIX_2")))
+        self.assertIsNone(problem(submit_body("CUSTOM_NB3_KEY"), "CUSTOM_NB3_KEY"))
+        self.assertIsNotNone(problem(submit_body("BELUGA_THINKING_MED"), "CUSTOM_NB3_KEY"))
+
 
 @unittest.skipUnless(HAS_GFLOW, "needs gflow-cli 0.82.1")
 class GflowModelPatchTest(unittest.TestCase):
@@ -121,6 +173,9 @@ class GflowModelPatchTest(unittest.TestCase):
         matcher = mc.IMAGE_MODEL_MENU_MATCHERS[Model.NARWHAL]
         self.assertEqual([e for e in FLOW_MENU if matcher.matches(e)], ["Nano Banana 2.1"])
         self.assertFalse(matcher.matches("Nano Banana 2.1 Lite"))
+        nano3_matcher = mc.IMAGE_MODEL_MENU_MATCHERS[Model.GEM_PIX_2]
+        self.assertEqual([e for e in FLOW_MENU if nano3_matcher.matches(e)], ["Nano Banana 3"])
+        self.assertTrue(nano3_matcher.matches("🍌 Nano Banana 3"))
 
     def test_resource_exhausted_submit_reply_becomes_a_marked_non_retried_error(self):
         from gflow_cli.api.transports import migrated_composer as mc
@@ -151,8 +206,11 @@ class GflowModelPatchTest(unittest.TestCase):
             self.assertIsNone(mc._image_body_problem(submit_body("NANO_BANANA_2_1"), refs, Model.NARWHAL))
             self.assertIsNotNone(mc._image_body_problem(submit_body("NARWHAL"), refs, Model.NARWHAL))
             self.assertIsNotNone(mc._image_body_problem(submit_body("GEM_PIX_2"), refs, Model.NARWHAL))
-            # Pro keeps gflow's own exact model-key check.
-            self.assertIsNone(mc._image_body_problem(submit_body("GEM_PIX_2"), refs, Model.GEM_PIX_2))
+            # Nano Banana 3 uses BELUGA_THINKING_* and rejects legacy/2.1 keys.
+            self.assertIsNone(mc._image_body_problem(submit_body("BELUGA_THINKING_MED"), refs, Model.GEM_PIX_2))
+            self.assertIsNone(mc._image_body_problem(submit_body("BELUGA_THINKING_LOW"), refs, Model.GEM_PIX_2))
+            self.assertIsNotNone(mc._image_body_problem(submit_body("GEM_PIX_2"), refs, Model.GEM_PIX_2))
+            self.assertIsNotNone(mc._image_body_problem(submit_body("BELUGA"), refs, Model.GEM_PIX_2))
             self.assertIsNotNone(mc._image_body_problem(submit_body("NARWHAL"), refs, Model.GEM_PIX_2))
             # References and prompt are still required.
             self.assertIsNotNone(mc._image_body_problem(submit_body("NANO_BANANA_2_1"), (PERSON_ID, MISSING_ID), Model.NARWHAL))
@@ -243,6 +301,93 @@ class NanoBanana21PickerTest(unittest.TestCase):
         self.assertIsNone(label)
         self.assertIsInstance(error, UiSelectorDriftError)
         self.assertIn("refusing to generate with another model", str(error))
+
+    def test_two_dropdown_pane_picks_nano_banana_3_without_touching_aspect_dropdown(self):
+        from gflow_cli.api.image import Model
+        from gflow_cli.api.transports import migrated_composer as mc
+        from playwright.async_api import async_playwright
+
+        html = """<!doctype html><html><body>
+        <div id="pane">
+          <button id="aspect">3:4<mat-icon>arrow_drop_down</mat-icon></button>
+          <button id="model"><span id="label">🍌 Nano Banana 2.1</span><mat-icon>arrow_drop_down</mat-icon></button>
+        </div>
+        <div id="menu" hidden></div>
+        <script>
+        const menu = document.getElementById("menu");
+        for (const name of ["🍌 Nano Banana 2 Lite", "🍌 Nano Banana 2.1", "🍌 Nano Banana 3"]) {
+          const item = document.createElement("button");
+          item.setAttribute("role", "menuitem");
+          item.textContent = name;
+          item.onclick = () => { document.getElementById("label").textContent = name; menu.hidden = true; };
+          menu.appendChild(item);
+        }
+        document.getElementById("aspect").onclick = () => { throw new Error("clicked aspect"); };
+        document.getElementById("model").onclick = () => { menu.hidden = false; };
+        </script></body></html>"""
+
+        async def scenario():
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(executable_path=self.browser_path, args=["--no-sandbox"])
+                try:
+                    page = await browser.new_page()
+                    await page.set_content(html)
+                    await mc.MigratedComposer()._select_image_model(page, page.locator("#pane"), Model.GEM_PIX_2)
+                    return await page.locator("#label").text_content()
+                finally:
+                    await browser.close()
+
+        self.assertEqual(asyncio.run(scenario()), "🍌 Nano Banana 3")
+
+    def test_aspect_dropdown_selects_9_16_and_count_x1(self):
+        from gflow_cli.api.image import Aspect, GenerateImageRequest, Model
+        from gflow_cli.api.transports import migrated_composer as mc
+        from playwright.async_api import async_playwright
+
+        html = """<!doctype html><html><body>
+        <button class="settings-trigger-button">Settings</button>
+        <div role="dialog" id="pane">
+          <div role="radiogroup">
+            <button role="radio" aria-checked="true"><mat-icon>image</mat-icon>Hình ảnh</button>
+            <button role="radio" aria-checked="false"><mat-icon>videocam</mat-icon>Video</button>
+            <button id="aspect"><span id="aspect-label">3:4</span><mat-icon>arrow_drop_down</mat-icon></button>
+            <button id="model"><span id="label">🍌 Nano Banana 3</span><mat-icon>arrow_drop_down</mat-icon></button>
+            <button role="radio" aria-checked="true">x1</button>
+            <button role="radio" aria-checked="false">x2</button>
+          </div>
+        </div>
+        <div id="menu" hidden></div>
+        <script>
+        const menu = document.getElementById("menu");
+        document.getElementById("aspect").onclick = () => {
+          menu.innerHTML = "";
+          for (const ratio of ["3:4 Chân dung", "9:16 Tin bài"]) {
+            const item = document.createElement("button");
+            item.setAttribute("role", "menuitemradio");
+            item.textContent = ratio;
+            item.onclick = () => { document.getElementById("aspect-label").textContent = ratio.split(" ")[0]; menu.hidden = true; };
+            menu.appendChild(item);
+          }
+          menu.hidden = false;
+        };
+        </script></body></html>"""
+
+        async def scenario():
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(executable_path=self.browser_path, args=["--no-sandbox"])
+                try:
+                    page = await browser.new_page()
+                    await page.set_content(html)
+                    comp = mc.MigratedComposer()
+                    comp._open_pane = lambda _p: asyncio.sleep(0, result=page.locator("#pane"))
+                    comp._close_pane = lambda _p, **_k: asyncio.sleep(0)
+                    req = GenerateImageRequest(prompt="test", model=Model.GEM_PIX_2, aspect=Aspect.from_cli("9:16"), count=1)
+                    await comp.apply_image_settings(page, req)
+                    return await page.locator("#aspect-label").text_content(), await page.locator("#label").text_content()
+                finally:
+                    await browser.close()
+
+        self.assertEqual(asyncio.run(scenario()), ("9:16", "🍌 Nano Banana 3"))
 
 
 @unittest.skipUnless(HAS_GFLOW and HAS_PLAYWRIGHT, "needs gflow-cli 0.82.1 and playwright")

@@ -56,8 +56,9 @@ async def _generate(client: Any, job: dict[str, Any], on_submit: Any) -> None:
 
     request = GenerateImageRequest(
         prompt=job["prompt"],
-        aspect=Aspect.from_cli("3:4"),
+        aspect=Aspect.from_cli("9:16"),
         model=Model.from_cli(job["model"]),
+        count=1,
         ref_paths=(Path(job["person"]), Path(job["product"])),
     )
 

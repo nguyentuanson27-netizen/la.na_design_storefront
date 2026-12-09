@@ -53,11 +53,23 @@ PANEL_CLOSE_SETTLE_MS = 3000
 GFLOW_VERSION = "0.82.1"
 REQUIRED_FLOW_HOST = "flow.google.com"
 NANO_BANANA_2_1_LABEL = "Nano Banana 2.1"
+NANO_BANANA_3_LABEL = "Nano Banana 3"
+NANO_BANANA_3_WIRE_PREFIX = "BELUGA_THINKING_"
+NANO_BANANA_2_1_KEY = "BELUGA"
 RESOURCE_EXHAUSTED = 8
 IMAGE_SUBMIT_RPC = "ogiZ0b"
 # Wire keys of gflow-cli 0.82.1's image models: Nano Banana 2, Pro, 2 Lite, Imagen 4.
 KNOWN_MODEL_KEYS = ("NARWHAL", "GEM_PIX_2", "HARBOR_SEAL", "IMAGEN_3_5")
 MODEL_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+ASPECT_BUTTON_RE = re.compile(r"^\s*\d+:\d+")
+MODEL_BUTTON_RE = re.compile(r"(?:Nano Banana|Imagen)", re.I)
+ASPECT_TEXT_BY_VALUE = {
+    "IMAGE_ASPECT_RATIO_LANDSCAPE": "16:9",
+    "IMAGE_ASPECT_RATIO_PORTRAIT": "9:16",
+    "IMAGE_ASPECT_RATIO_SQUARE": "1:1",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": "4:3",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": "3:4",
+}
 CANDIDATES_MARKER = "WIRE_MODEL_CANDIDATES="
 MAX_CANDIDATES = 24
 
@@ -72,6 +84,14 @@ def configured_model_key() -> str | None:
     """
     key = os.environ.get("FLOW_NANO_BANANA_2_1_MODEL_KEY", "").strip()
     if not MODEL_KEY_PATTERN.fullmatch(key) or key in KNOWN_MODEL_KEYS:
+        return None
+    return key
+
+
+def configured_nano3_model_key() -> str | None:
+    """Optional explicit Nano Banana 3 wire key override; unset checks ``BELUGA_THINKING_*``."""
+    key = os.environ.get("FLOW_NANO_BANANA_3_MODEL_KEY", "").strip()
+    if not MODEL_KEY_PATTERN.fullmatch(key) or key in KNOWN_MODEL_KEYS or key == NANO_BANANA_2_1_KEY:
         return None
     return key
 
@@ -135,6 +155,30 @@ def nano_banana_2_1_body_problem(body: str, expected_key: str | None) -> str | N
     return None
 
 
+def nano_banana_3_body_problem(body: str, expected_key: str | None = None) -> str | None:
+    """Why a submit body is not proven to be Nano Banana 3, or ``None``."""
+    tokens = enum_tokens(body)
+    candidates = f"{CANDIDATES_MARKER}{','.join(tokens)}"
+    disallowed = (*KNOWN_MODEL_KEYS, NANO_BANANA_2_1_KEY)
+    others = [key for key in disallowed if key in tokens]
+    if expected_key is not None:
+        if expected_key in disallowed:
+            return f"try-on guard: {expected_key} is another image model's key, not Nano Banana 3's"
+        if expected_key not in tokens or others:
+            return (
+                f"try-on guard: the image submit body does not carry exactly the Nano Banana 3 key "
+                f"{expected_key}; aborted before Flow acted. {candidates}"
+            )
+        return None
+    has_nano3 = any(token.startswith(NANO_BANANA_3_WIRE_PREFIX) for token in tokens)
+    if not has_nano3 or others:
+        return (
+            "try-on guard: the image submit body does not carry a Nano Banana 3 key "
+            f"({NANO_BANANA_3_WIRE_PREFIX}*); aborted before Flow acted. {candidates}"
+        )
+    return None
+
+
 def quota_refusal_detail(rpcid: str, code: int | None, reasons: tuple[str, ...]) -> str | None:
     """The marked detail for a RESOURCE_EXHAUSTED image submit refusal, or ``None``."""
     if rpcid != IMAGE_SUBMIT_RPC or code != RESOURCE_EXHAUSTED:
@@ -167,26 +211,115 @@ def install() -> None:
 
     composer_cls = mc.MigratedComposer
     original_select_image_model = composer_cls._select_image_model
+    original_apply_image_settings = composer_cls.apply_image_settings
     original_submit_refusal = mc._submit_refusal
     original_body_problem = mc._image_body_problem
     original_exit_agent_mode = composer_cls._exit_agent_mode
     original_ensure_editor = composer_cls.ensure_editor
 
+    mc.IMAGE_MODEL_MENU_MATCHERS[ImageModel.GEM_PIX_2] = mc.ModelMenuMatcher(
+        NANO_BANANA_3_LABEL, excludes=("Lite",)
+    )
     mc.IMAGE_MODEL_MENU_MATCHERS[ImageModel.NARWHAL] = mc.ModelMenuMatcher(
         NANO_BANANA_2_1_LABEL, excludes=("Lite",)
     )
 
+    async def _find_model_dropdown(page: Any, pane: Any) -> Any:
+        dropdowns = pane.locator("button").filter(has=mc._ligature(page, "arrow_drop_down"))
+        by_name = dropdowns.filter(has_text=MODEL_BUTTON_RE)
+        if await by_name.count():
+            return by_name.first
+        return dropdowns.last
+
     async def select_image_model(self: Any, page: Any, pane: Any, model: Any) -> None:
-        await original_select_image_model(self, page, pane, model)
-        button = pane.locator("button").filter(has=mc._ligature(page, "arrow_drop_down")).first
-        shown = (await button.text_content() or "").strip()
-        if not mc.IMAGE_MODEL_MENU_MATCHERS[model].matches(shown):
+        from gflow_cli.errors import ConfigurationError
+
+        matcher = mc.IMAGE_MODEL_MENU_MATCHERS.get(model)
+        if matcher is None:
+            await original_select_image_model(self, page, pane, model)
+            return
+        button = await _find_model_dropdown(page, pane)
+        try:
+            await button.wait_for(state="visible", timeout=4000)
+        except Exception:
+            if not await button.count():
+                raise UiSelectorDriftError(
+                    detail="migrated host: image model picker is missing (host=migrated)"
+                ) from None
+        current = (await button.text_content() or "").strip()
+        if not matcher.matches(current):
+            await button.click(timeout=4000)
+            items = page.locator(mc.MENU_ITEM)
+            await items.first.wait_for(state="visible", timeout=5000)
+            offered = [text.strip() for text in await items.all_text_contents()]
+            hits = [index for index, text in enumerate(offered) if matcher.matches(text)]
+            if len(hits) != 1:
+                await page.keyboard.press("Escape")
+                raise ConfigurationError(
+                    detail=(
+                        f"image model '{model.value}' matched {len(hits)} entries on the migrated "
+                        f"host; offered: {', '.join(offered)}"
+                    ),
+                    remediation_hint="Choose one offered image model or omit --model.",
+                )
+            await items.nth(hits[0]).click(timeout=4000)
+        shown_btn = await _find_model_dropdown(page, pane)
+        shown = (await shown_btn.text_content() or "").strip()
+        if not matcher.matches(shown):
             raise UiSelectorDriftError(
                 detail=(
                     f"try-on guard: the image model picker shows {shown!r} after selecting "
                     f"{model.value}; refusing to generate with another model"
                 ),
             )
+
+    async def _select_aspect(composer: Any, page: Any, pane: Any, aspect: Any) -> None:
+        lig = mc.IMAGE_ASPECT_LIGATURE[aspect]
+        if await pane.locator(mc.RADIO).filter(has=mc._ligature(page, lig)).count():
+            await composer._select(page, pane, axis="aspect", lig=lig)
+            return
+        ratio = ASPECT_TEXT_BY_VALUE.get(aspect.value)
+        dropdowns = pane.locator("button").filter(has=mc._ligature(page, "arrow_drop_down"))
+        aspect_btns = dropdowns.filter(has_text=ASPECT_BUTTON_RE)
+        if not ratio or not await aspect_btns.count():
+            await composer._select(page, pane, axis="aspect", lig=lig)
+            return
+        aspect_btn = aspect_btns.first
+        ratio_re = re.compile(rf"(?<!\d){re.escape(ratio)}(?!\d)")
+        current = (await aspect_btn.text_content() or "").strip()
+        if ratio_re.search(current):
+            return
+        await aspect_btn.click(timeout=4000)
+        items = page.locator(f"{mc.MENU_ITEM}, [role='menuitemradio'], [role='option']")
+        await items.first.wait_for(state="visible", timeout=5000)
+        offered = [text.strip() for text in await items.all_text_contents()]
+        hits = [index for index, text in enumerate(offered) if ratio_re.search(text)]
+        if len(hits) != 1:
+            await page.keyboard.press("Escape")
+            raise UiSelectorDriftError(
+                detail=f"migrated host: aspect '{ratio}' matched {len(hits)} entries; offered: {', '.join(offered)}"
+            )
+        await items.nth(hits[0]).click(timeout=4000)
+        shown = (await aspect_btns.first.text_content() or "").strip()
+        if not ratio_re.search(shown):
+            raise UiSelectorDriftError(
+                detail=f"migrated host: aspect dropdown shows {shown!r} after selecting {ratio!r}"
+            )
+
+    async def apply_image_settings(self: Any, page: Any, request: Any) -> None:
+        if hasattr(self, "_open_pane"):
+            pane = await self._open_pane(page)
+            try:
+                await self._select(page, pane, axis="mode", lig="image")
+                await self._select_image_model(page, pane, request.model)
+                await _select_aspect(self, page, pane, request.aspect)
+                await self._select(page, pane, axis="count", text=f"x{request.count}")
+            except BaseException:
+                await self._close_pane(page, strict=False)
+                raise
+            await self._close_pane(page, strict=True)
+            return
+        await original_apply_image_settings(self, page, request)
 
     def submit_refusal(text: str, rpcids: tuple[str, ...]) -> Any:
         refusal = original_submit_refusal(text, rpcids)
@@ -201,12 +334,17 @@ def install() -> None:
         return None
 
     def image_body_problem(body: str, reference_ids: tuple[str, ...], model: Any = None) -> str | None:
-        if model is not ImageModel.NARWHAL:
-            return original_body_problem(body, reference_ids, model)
-        problem = original_body_problem(body, reference_ids, None)
-        if problem is not None:
-            return problem
-        return nano_banana_2_1_body_problem(body, configured_model_key())
+        if model is ImageModel.NARWHAL:
+            problem = original_body_problem(body, reference_ids, None)
+            if problem is not None:
+                return problem
+            return nano_banana_2_1_body_problem(body, configured_model_key())
+        if model is ImageModel.GEM_PIX_2:
+            problem = original_body_problem(body, reference_ids, None)
+            if problem is not None:
+                return problem
+            return nano_banana_3_body_problem(body, configured_nano3_model_key())
+        return original_body_problem(body, reference_ids, model)
 
     async def _dismiss_agent_panel(page: Any) -> bool:
         """Close Flow's expanded Agent panel. True when a close button was clicked.
@@ -276,6 +414,7 @@ def install() -> None:
         await original_ensure_editor(self, page, project_id, timeout_s=remaining)
 
     composer_cls._select_image_model = select_image_model
+    composer_cls.apply_image_settings = apply_image_settings
     composer_cls._exit_agent_mode = classmethod(_exit_agent_mode)
     composer_cls.ensure_editor = ensure_editor
     # Module globals on purpose: gflow's submit observers look them up at call time.

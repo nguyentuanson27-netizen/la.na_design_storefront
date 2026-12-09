@@ -40,7 +40,7 @@ test("the storefront sends exactly the two approved images to the private worker
   const { client, calls } = harness(
     json({
       ok: true,
-      model: "nano-banana-pro",
+      model: "nano-banana-3",
       mimeType: "image/png",
       imageBase64: b64(PNG_BYTES),
     }),

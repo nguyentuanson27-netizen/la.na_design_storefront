@@ -175,7 +175,7 @@ def _command(model: str, person: Path, product: Path, output: Path) -> list[str]
         "--model",
         model,
         "--aspect",
-        "3:4",
+        "9:16",
         "--count",
         "1",
         "--profile",
@@ -651,7 +651,7 @@ def _generate(person: bytes, person_mime: str, product: bytes, product_mime: str
             raise WorkerGenerationError(status, reason)
 
         if _skip_pro():
-            # Pro refused for quota a moment ago and is cooling down: go straight to 2.1 rather
+            # Nano Banana 3 refused for quota a moment ago and is cooling down: go straight to 2.1 rather
             # than spend part of this request's budget on a refusal that is all but certain.
             _event(
                 "flow_try_on.pro_skipped",
@@ -660,7 +660,7 @@ def _generate(person: bytes, person_mime: str, product: bytes, product_mime: str
             )
             fall_back = True
         else:
-            _event("flow_try_on.model_attempt", model="nano-banana-pro")
+            _event("flow_try_on.model_attempt", model="nano-banana-3")
             exit_code, error = _run_model(
                 "nano-pro",
                 person_path,
@@ -674,8 +674,8 @@ def _generate(person: bytes, person_mime: str, product: bytes, product_mime: str
                 _pro_cooldown.clear()
             elif fall_back:
                 _note_pro_refusal(exit_code, error.detail)
-                _event("flow_try_on.model_fallback", source="nano-banana-pro", target="nano-banana-2.1")
-        model = "nano-banana-pro"
+                _event("flow_try_on.model_fallback", source="nano-banana-3", target="nano-banana-2.1")
+        model = "nano-banana-3"
         if fall_back:
             output_path.unlink(missing_ok=True)
             # In the gflow launcher, nano2 selects exactly "Nano Banana 2.1" (see gflow_models).
