@@ -27,13 +27,13 @@ storefront database, auth, Pancake, email or other production secrets.
 
 The app sends only the two already-approved images. Prompt and model policy are worker-owned.
 
-## Model policy
+## Model policy (`9:16`, `x1`)
 
-Every request is (see 5. for when Pro is skipped):
+Every request runs at **`9:16`** portrait aspect ratio and **`x1`** count (`server.py` / `warm_child.py`). Every request is (see 5. for when the primary model is skipped):
 
-1. Nano Banana Pro (`nano-pro`) first.
-2. If the Pro attempt fails for **any quota, rate-limit or credit refusal**, retry exactly once with
-   **Nano Banana 2.1** (released 2026-10-06). Owner decision: this deliberately includes refusals
+1. **Nano Banana 3** (`nano-banana-3`, driven through gflow's `nano-pro` / `Model.GEM_PIX_2` slot) first.
+2. If the Nano Banana 3 attempt fails for **any quota, rate-limit or credit refusal**, retry exactly once with
+   **Nano Banana 2.1** (`nano-banana-2.1`, driven through `nano2`). Owner decision: this deliberately includes refusals
    that do not say which limit ran out. The fallback signals are:
    - flow.google.com refuses the `ogiZ0b` image submit with gRPC `RESOURCE_EXHAUSTED`, with any
      reason or none (daily, per-minute or unspecified);
@@ -45,43 +45,34 @@ Every request is (see 5. for when Pro is skipped):
 3. Do not fall back on WAF/reCAPTCHA unusual activity, auth/session failures, safety/content
    refusal, timeout, selector drift, network failure or generic provider errors.
 4. Never fall back automatically to Vertex, Nano Banana 2, Nano Banana 2 Lite or a video model.
-5. **Pro cool-down (owner decision 2026-10-10).** After a Pro refusal that falls back, the worker
-   remembers it (`policy.ProCooldown`, in memory) and later requests go straight to 2.1 until it
-   ends, instead of paying for a Pro attempt that is certain to be refused:
+5. **Primary model cool-down (`policy.ProCooldown`).** After a Nano Banana 3 refusal that falls back, the worker
+   remembers it in memory and later requests go straight to Nano Banana 2.1 until the cool-down
+   ends, instead of paying for a primary attempt that is certain to be refused:
    - a per-minute limit or any HTTP 429: 90 s;
    - a daily limit (`DAILY` in the refusal) or exhausted credits (exit 37): until the next 03:00
      Vietnam time (UTC+7);
    - a refusal that names no limit: 20 min.
 
-   The first request after the end asks Pro again: success clears the cool-down, another refusal
-   starts a new one. A refusal naming several limits takes the longest. Pro is never skipped while
+   The first request after the end asks Nano Banana 3 again: success clears the cool-down, another refusal
+   starts a new one. A refusal naming several limits takes the longest. Primary attempts are never skipped while
    `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` is unset, because 2.1 cannot run then. A restarted
-   worker forgets the cool-down and asks Pro once. Logged as `flow_try_on.pro_cooldown` (kind, end
+   worker forgets the cool-down and asks Nano Banana 3 once. Logged as `flow_try_on.pro_cooldown` (kind, end
    in UTC) and `flow_try_on.pro_skipped` per skipped request; `flow_try_on.model_fallback` is only
-   logged when Pro was actually tried.
+   logged when Nano Banana 3 was actually tried.
 
-gflow-cli 0.82.1 predates Nano Banana 2.1 and reports a quota refusal on flow.google.com as a generic
+gflow-cli 0.82.1 predates both Nano Banana 2.1, Nano Banana 3, and Flow's dropdown aspect picker, and reports a quota refusal on flow.google.com as a generic
 wire error, so the worker's gflow launcher patches both (`flow_worker/gflow_models.py`):
 
 - The worker pins every gflow run to `GFLOW_CLI_FLOW_HOST=flow.google.com`, and the patches refuse to
   load under any other value. Only flow.google.com's composer carries these checks; on gflow's labs
   driver `nano2` is Nano Banana 2, so a labs route could never be reported as 2.1.
-- gflow's `nano2` selects exactly the menu entry labelled "Nano Banana 2.1". Unpatched, it matches
-  both "Nano Banana 2" and "Nano Banana 2.1" and fails as ambiguous.
-- The model picker is read back after selection. A picker that does not show the requested model
-  fails the run before any upload or submit.
-- Nano Banana 2.1's wire key is not published. A 2.1 `ogiZ0b` body is accepted only when it carries
-  the key configured in `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` and no other image model key
-  (`NARWHAL` = Nano Banana 2, Pro, 2 Lite, Imagen), plus both reference ids and the prompt. A
-  configured value that is one of those other keys is ignored, which keeps the fallback disabled.
-- **Live gate.** While that key is empty, every 2.1 submit is aborted before it reaches Flow, so
-  the fallback does not generate. The aborted run logs `wire_model_candidates` on
-  `flow_try_on.process_error`: the request's enum tokens only (no prompt, ids or tokens). Read the
-  2.1 key from one such run (it is the token that replaces `GEM_PIX_2` compared with a Pro
-  submit), confirm it is not `NARWHAL`, set it, and redeploy.
-- A `RESOURCE_EXHAUSTED` submit refusal is reported with a quota marker the worker reads as "Pro
-  quota exhausted". It is not reported as gflow's retried rate-limit error, so the request budget
-  is not spent re-running Pro.
+- `Model.GEM_PIX_2` (`nano-pro`) selects the menu entry labelled "Nano Banana 3", and `Model.NARWHAL` (`nano2`) selects exactly "Nano Banana 2.1" (excluding "Lite"). Unpatched, `nano2` matches both "Nano Banana 2" and "Nano Banana 2.1" and fails as ambiguous, while Flow removed "Nano Banana Pro".
+- In Flow's settings pane, aspect ratio (`3:4`, `9:16`, etc.) is an `arrow_drop_down` control (`[role='menuitemradio']`) placed ahead of the model `arrow_drop_down` button. The patch locates the model button explicitly by label (`Nano Banana|Imagen`, fallback last) and selects/verifies `9:16` from the aspect dropdown when aspect radios are absent. Both pickers are read back after selection and fail closed (`UiSelectorDriftError`) on mismatch.
+- **Wire model attribution guards (`ogiZ0b`):**
+  - **Nano Banana 3:** by default requires a single `BELUGA_THINKING_*` enum token (e.g. `BELUGA_THINKING_MED`) and rejects `KNOWN_MODEL_KEYS`, `BELUGA`, the configured 2.1 key, and mixed/ambiguous tokens. Setting `LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY` overrides the expected key; any malformed or conflicting override fails closed before Flow acts.
+  - **Nano Banana 2.1:** accepted only when `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` is configured (e.g. `BELUGA`) and the submit body carries that exact key with no `BELUGA_THINKING_*`, `KNOWN_MODEL_KEYS`, or explicit Nano Banana 3 override key.
+- **Live gate (2.1 fallback):** While `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` is empty, every 2.1 submit is aborted before it reaches Flow, logging `wire_model_candidates` on `flow_try_on.process_error` (enum tokens only, no prompt or shopper data).
+- A `RESOURCE_EXHAUSTED` submit refusal is reported with a quota marker the worker reads as quota exhausted, rather than gflow's retried rate-limit error, so the request budget is not spent re-running a refused model.
 
 ## Vertex overflow (`LA_TRY_ON_OVERFLOW_PROVIDER=vertex`)
 
@@ -194,6 +185,10 @@ LA_TRY_ON_FLOW_TOKEN=<at-least-32-random-characters>
 LA_TRY_ON_FLOW_PROFILE=default
 # Optional. Empty: the worker creates one "LA try-on" project on first use and reuses it.
 LA_TRY_ON_FLOW_PROJECT_ID=
+# Live-captured Nano Banana 2.1 wire key for quota fallback (e.g. BELUGA).
+LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY=
+# Optional Nano Banana 3 wire key override. Empty uses BELUGA_THINKING_*.
+LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY=
 ```
 
 Generate the worker token with a cryptographically secure source, for example:
@@ -392,7 +387,7 @@ the run fails before submit. The `ogiZ0b` submit is also aborted before it reach
 body carries both reference ids and the prompt. Either refusal is `GENERATION_FAILED` and never
 falls back to another model. The guard refuses to load on any other gflow-cli version.
 
-The worker's generation budget (120 s for the Pro attempt plus any Nano 2 fallback) is shorter than
+The worker's generation budget (120 s for the Nano Banana 3 attempt plus any Nano Banana 2.1 fallback) is shorter than
 the storefront's 130 s HTTP deadline so the worker releases the profile lock before the caller
 gives up. On a watchdog expiry the worker terminates
 the gflow/Chrome process group so an orphan browser cannot keep the profile locked. A timeout must
@@ -426,22 +421,28 @@ Google Flow project/history as unresolved retention boundaries.
 
 ## Rollback
 
-Fastest kill switch:
+### Coordinated storefront & worker compatibility
 
-```dotenv
-LA_TRY_ON_ENABLED=false
-```
+The storefront (`src/integrations/google-flow-try-on/client.ts` `ALLOWED_MODELS`) strictly validates the `model` string returned by `flow-worker`:
 
-or switch the provider to the Vertex Nano Banana Pro rollback integration:
+- A **pre-`#296` storefront** only accepts `"nano-banana-pro"`, `"nano-banana-2.1"`, and `"nano-banana-2"`, so it **rejects `"nano-banana-3"` responses with `GENERATION_FAILED`** even though Flow generated an image.
+- A **`#296`+ storefront** accepts `"nano-banana-3"`, `"nano-banana-pro"`, `"nano-banana-2.1"`, and `"nano-banana-2"`.
 
-```dotenv
-LA_TRY_ON_PROVIDER=vertex
-```
+Therefore, never leave a `Nano Banana 3` `flow-worker` running alongside an older storefront release, and always coordinate rollbacks:
 
-then restart/deploy the app with valid Vertex configuration.
+1. **Fastest kill switch (no rebuild):**
 
-The repository rollback script stops the current Flow worker before starting a previous storefront
-release, so a signed-in Chrome worker is not left orphaned after rollback.
+   ```dotenv
+   LA_TRY_ON_ENABLED=false
+   ```
+
+   or switch the provider to Vertex (`LA_TRY_ON_PROVIDER=vertex` with valid Vertex billing/credentials), then restart/redeploy the app.
+
+2. **Full code rollback (`deploy/vps/rollback.sh`):**
+
+   `deploy/vps/rollback.sh <previous-approved-sha>` stops the current `flow-worker` first (so a signed-in `Nano Banana 3` worker cannot stay running against the older `app`) and rolls back `app`, `caddy`, and `catalog-sync`. Because `rollback.sh` leaves `flow-worker` stopped:
+   - Keep `LA_TRY_ON_ENABLED=false` or `LA_TRY_ON_PROVIDER=vertex` while stopped; or
+   - If restoring Flow on `<previous-approved-sha>`, start the matching `<project>-flow-worker:<previous-approved-sha>` image together with `app` (and confirm `LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY` is blank if unused) before re-enabling traffic.
 
 ## Required live gates before public enablement
 
@@ -449,10 +450,10 @@ CI/offline tests cannot prove Google Flow's current private UI behavior. Record 
 actual production-like Flow account/profile:
 
 - [ ] `gflow auth status` verifies the saved session.
-- [ ] One shopper + garment request succeeds on Nano Banana Pro.
-- [ ] The returned file passes JPEG/PNG signature validation in the storefront.
-- [ ] A real Pro quota refusal (its `quota_reasons` recorded) causes exactly one Nano Banana 2.1
-      attempt, with `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` captured and set.
+- [ ] One shopper + garment request succeeds on **Nano Banana 3** at **`9:16`**, **`x1`** (both cold and warm browser paths if `LA_TRY_ON_FLOW_WARM_BROWSER=true`).
+- [ ] The returned file passes JPEG/PNG/WebP signature validation in the storefront.
+- [ ] A real Nano Banana 3 quota refusal (its `quota_reasons` recorded) causes exactly one **Nano Banana 2.1**
+      attempt (`9:16`, `x1`), with `LA_TRY_ON_FLOW_NANO_BANANA_2_1_MODEL_KEY` captured and set.
 - [ ] Safety/content refusal does not cause model fallback.
 - [ ] WAF/reCAPTCHA unusual activity does not cause model fallback.
 - [ ] Worker timeout does not leave a second automatic generation running.

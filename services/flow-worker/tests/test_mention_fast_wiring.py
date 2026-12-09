@@ -53,6 +53,14 @@ class MentionFastDeployWiringTest(unittest.TestCase):
         example = ENV_EXAMPLE.read_text(encoding="utf-8")
         self.assertRegex(example, r"(?m)^LA_TRY_ON_FLOW_MENTION_FAST=1$")
 
+    def test_compose_forwards_optional_nano_banana_3_key_override(self):
+        self.assertIn(
+            "FLOW_NANO_BANANA_3_MODEL_KEY: ${LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY:-}",
+            self.flow_worker_block(),
+        )
+        example = ENV_EXAMPLE.read_text(encoding="utf-8")
+        self.assertRegex(example, r"(?m)^LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY=$")
+
 
 if __name__ == "__main__":
     unittest.main()

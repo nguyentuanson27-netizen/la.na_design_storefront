@@ -53,7 +53,7 @@ class WorkerGenerationPolicyTest(unittest.TestCase):
             )
 
         self.assertEqual(calls, ["nano-pro"])
-        self.assertEqual(model, "nano-banana-pro")
+        self.assertEqual(model, "nano-banana-3")
         self.assertEqual(image, PNG)
         self.assertEqual(mime, "image/png")
 
@@ -226,7 +226,7 @@ class WorkerGenerationPolicyTest(unittest.TestCase):
                 "image/jpeg",
             )
 
-        self.assertEqual(result[0], "nano-banana-pro")
+        self.assertEqual(result[0], "nano-banana-3")
         self.assertEqual(len(db_paths), 1)
         self.assertEqual(db_paths[0].name, "gflow.db")
         self.assertIn("flow-try-on-", db_paths[0].parent.name)
@@ -740,8 +740,8 @@ class ProCooldownTest(unittest.TestCase):
             # The limit has cleared by the time the cool-down ends: Pro is asked again and serves.
             self.pro_detail = None
             self.now += PRO_COOLDOWN_SHORT_SECONDS
-            self.assertEqual(self.generate(), "nano-banana-pro")
-            self.assertEqual(self.generate(), "nano-banana-pro")
+            self.assertEqual(self.generate(), "nano-banana-3")
+            self.assertEqual(self.generate(), "nano-banana-3")
         self.assertEqual(self.calls, ["nano-pro", "nano2", "nano2", "nano-pro", "nano-pro"])
 
     def test_a_pro_refused_again_after_the_cool_down_starts_another(self):
@@ -764,7 +764,7 @@ class ProCooldownTest(unittest.TestCase):
             self.generate()
             self.now += 3600  # 03:00
             self.pro_detail = None
-            self.assertEqual(self.generate(), "nano-banana-pro")
+            self.assertEqual(self.generate(), "nano-banana-3")
         self.assertEqual(self.calls, ["nano-pro", "nano2", "nano2", "nano-pro"])
 
     def test_pro_is_never_skipped_while_nano_banana_2_1_cannot_run(self):
