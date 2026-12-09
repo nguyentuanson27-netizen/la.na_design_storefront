@@ -76,24 +76,60 @@ MAX_CANDIDATES = 24
 _installed = False
 
 
+def is_nano_banana_3_key(token: str) -> bool:
+    """Whether *token* belongs to Nano Banana 3's ``BELUGA_THINKING_*`` wire-key family."""
+    return token.startswith(NANO_BANANA_3_WIRE_PREFIX)
+
+
+def _raw_nano2_1_env() -> str:
+    return os.environ.get("FLOW_NANO_BANANA_2_1_MODEL_KEY", "").strip()
+
+
+def _raw_nano3_env() -> str:
+    return os.environ.get("FLOW_NANO_BANANA_3_MODEL_KEY", "").strip()
+
+
 def configured_model_key() -> str | None:
     """Nano Banana 2.1's wire key as captured from a live submit, or ``None`` when unset/invalid.
 
-    A key gflow already assigns to another model (``NARWHAL`` = Nano Banana 2, Pro, 2 Lite,
-    Imagen) is refused here: accepting it would let that model's submit pass as 2.1.
+    Refuses ``KNOWN_MODEL_KEYS``, Nano Banana 3 ``BELUGA_THINKING_*`` keys, and any key also
+    configured for Nano Banana 3 so another model's key can never pass as 2.1.
     """
-    key = os.environ.get("FLOW_NANO_BANANA_2_1_MODEL_KEY", "").strip()
-    if not MODEL_KEY_PATTERN.fullmatch(key) or key in KNOWN_MODEL_KEYS:
+    key = _raw_nano2_1_env()
+    if not MODEL_KEY_PATTERN.fullmatch(key) or key in KNOWN_MODEL_KEYS or is_nano_banana_3_key(key):
+        return None
+    nano3_raw = _raw_nano3_env()
+    if nano3_raw and key == nano3_raw:
         return None
     return key
 
 
 def configured_nano3_model_key() -> str | None:
-    """Optional explicit Nano Banana 3 wire key override; unset checks ``BELUGA_THINKING_*``."""
-    key = os.environ.get("FLOW_NANO_BANANA_3_MODEL_KEY", "").strip()
-    if not MODEL_KEY_PATTERN.fullmatch(key) or key in KNOWN_MODEL_KEYS or key == NANO_BANANA_2_1_KEY:
+    """Optional explicit Nano Banana 3 wire key override; ``None`` when unset or invalid."""
+    key = _raw_nano3_env()
+    if (
+        not MODEL_KEY_PATTERN.fullmatch(key)
+        or key in KNOWN_MODEL_KEYS
+        or key == NANO_BANANA_2_1_KEY
+        or key == _raw_nano2_1_env()
+    ):
         return None
     return key
+
+
+def nano_banana_3_config_problem() -> str | None:
+    """Non-``None`` when ``FLOW_NANO_BANANA_3_MODEL_KEY`` is explicitly set to an invalid/conflicting key."""
+    raw = _raw_nano3_env()
+    if not raw:
+        return None
+    if not MODEL_KEY_PATTERN.fullmatch(raw):
+        return f"try-on guard: FLOW_NANO_BANANA_3_MODEL_KEY={raw!r} is invalid; aborted before Flow acted"
+    if raw in KNOWN_MODEL_KEYS or raw == NANO_BANANA_2_1_KEY or raw == _raw_nano2_1_env():
+        return (
+            f"try-on guard: FLOW_NANO_BANANA_3_MODEL_KEY={raw} conflicts with another image model's key; "
+            "aborted before Flow acted"
+        )
+    return None
 
 
 def _strings(node: Any, out: list[str]) -> None:
@@ -135,7 +171,12 @@ def enum_tokens(body: str) -> list[str]:
     return tokens[:MAX_CANDIDATES]
 
 
-def nano_banana_2_1_body_problem(body: str, expected_key: str | None) -> str | None:
+def nano_banana_2_1_body_problem(
+    body: str,
+    expected_key: str | None,
+    *,
+    disallowed_nano3_key: str | None = None,
+) -> str | None:
     """Why a submit body is not proven to be Nano Banana 2.1, or ``None``."""
     tokens = enum_tokens(body)
     candidates = f"{CANDIDATES_MARKER}{','.join(tokens)}"
@@ -144,9 +185,19 @@ def nano_banana_2_1_body_problem(body: str, expected_key: str | None) -> str | N
             "try-on guard: FLOW_NANO_BANANA_2_1_MODEL_KEY is not configured, so the Nano Banana 2.1 "
             f"submit cannot be attributed; aborted before Flow acted. {candidates}"
         )
-    if expected_key in KNOWN_MODEL_KEYS:
+    if (
+        expected_key in KNOWN_MODEL_KEYS
+        or is_nano_banana_3_key(expected_key)
+        or (disallowed_nano3_key is not None and expected_key == disallowed_nano3_key)
+    ):
         return f"try-on guard: {expected_key} is another image model's key, not Nano Banana 2.1's"
-    others = [key for key in KNOWN_MODEL_KEYS if key in tokens]
+    others = [
+        key
+        for key in tokens
+        if key in KNOWN_MODEL_KEYS
+        or is_nano_banana_3_key(key)
+        or (disallowed_nano3_key is not None and key == disallowed_nano3_key)
+    ]
     if expected_key not in tokens or others:
         return (
             f"try-on guard: the image submit body does not carry exactly the Nano Banana 2.1 key "
@@ -155,25 +206,36 @@ def nano_banana_2_1_body_problem(body: str, expected_key: str | None) -> str | N
     return None
 
 
-def nano_banana_3_body_problem(body: str, expected_key: str | None = None) -> str | None:
+def nano_banana_3_body_problem(
+    body: str,
+    expected_key: str | None = None,
+    *,
+    disallowed_2_1_key: str | None = None,
+    config_error: str | None = None,
+) -> str | None:
     """Why a submit body is not proven to be Nano Banana 3, or ``None``."""
     tokens = enum_tokens(body)
     candidates = f"{CANDIDATES_MARKER}{','.join(tokens)}"
-    disallowed = (*KNOWN_MODEL_KEYS, NANO_BANANA_2_1_KEY)
-    others = [key for key in disallowed if key in tokens]
+    if config_error is not None:
+        return f"{config_error}. {candidates}"
+    disallowed = set(KNOWN_MODEL_KEYS) | {NANO_BANANA_2_1_KEY}
+    if disallowed_2_1_key:
+        disallowed.add(disallowed_2_1_key)
+    others = [key for key in tokens if key in disallowed]
     if expected_key is not None:
         if expected_key in disallowed:
             return f"try-on guard: {expected_key} is another image model's key, not Nano Banana 3's"
-        if expected_key not in tokens or others:
+        extra_nb3 = [key for key in tokens if is_nano_banana_3_key(key) and key != expected_key]
+        if expected_key not in tokens or others or extra_nb3:
             return (
                 f"try-on guard: the image submit body does not carry exactly the Nano Banana 3 key "
                 f"{expected_key}; aborted before Flow acted. {candidates}"
             )
         return None
-    has_nano3 = any(token.startswith(NANO_BANANA_3_WIRE_PREFIX) for token in tokens)
-    if not has_nano3 or others:
+    nb3_tokens = [token for token in tokens if is_nano_banana_3_key(token)]
+    if len(nb3_tokens) != 1 or others:
         return (
-            "try-on guard: the image submit body does not carry a Nano Banana 3 key "
+            "try-on guard: the image submit body does not carry a single Nano Banana 3 key "
             f"({NANO_BANANA_3_WIRE_PREFIX}*); aborted before Flow acted. {candidates}"
         )
     return None
@@ -338,12 +400,21 @@ def install() -> None:
             problem = original_body_problem(body, reference_ids, None)
             if problem is not None:
                 return problem
-            return nano_banana_2_1_body_problem(body, configured_model_key())
+            return nano_banana_2_1_body_problem(
+                body,
+                configured_model_key(),
+                disallowed_nano3_key=configured_nano3_model_key(),
+            )
         if model is ImageModel.GEM_PIX_2:
             problem = original_body_problem(body, reference_ids, None)
             if problem is not None:
                 return problem
-            return nano_banana_3_body_problem(body, configured_nano3_model_key())
+            return nano_banana_3_body_problem(
+                body,
+                configured_nano3_model_key(),
+                disallowed_2_1_key=configured_model_key(),
+                config_error=nano_banana_3_config_problem(),
+            )
         return original_body_problem(body, reference_ids, model)
 
     async def _dismiss_agent_panel(page: Any) -> bool:

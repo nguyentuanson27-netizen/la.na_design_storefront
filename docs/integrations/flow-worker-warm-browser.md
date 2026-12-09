@@ -63,15 +63,16 @@ HTTP thread (ThreadingHTTPServer)         Runner thread (một asyncio loop riê
 - Mỗi lượt trong runner, theo thứ tự `cli_image._run_i2i`:
   1. Ghi ảnh tạm vào tempdir của request, tên ngắn `person.jpg`/`garment.jpg` (giữ nguyên ghi chú về
      độ dài tên trong `_generate`).
-  2. Dựng `GenerateImageRequest(prompt, aspect, model, ref_paths=(...))`. Không dùng `@mention`,
-     nên không cần `resolve_and_apply`.
+  2. Dựng `GenerateImageRequest(prompt=..., aspect=Aspect.from_cli("9:16"), model=Model.from_cli(...), count=1, ref_paths=(...))`. Dùng cùng đường đính ảnh tham chiếu và kiểm tra prompt như đường subprocess.
   3. `await client.generate_image(project_id=_project_id, req=req)`, rồi
      `await client.download_image(image, output_path)`.
   4. Xóa tempdir (đã có `TemporaryDirectory`).
-- Giữ nguyên toàn bộ chính sách hiện có: Nano Banana Pro trước, 2.1 khi hết quota
+- Giữ nguyên toàn bộ chính sách hiện có: **Nano Banana 3** (`9:16`, `x1`, slot `nano-pro`, `BELUGA_THINKING_*` hoặc `FLOW_NANO_BANANA_3_MODEL_KEY`) trước, **Nano Banana 2.1** (`nano2`, `BELUGA`) khi hết quota
   (`policy.should_fallback_from_pro`), ánh xạ lỗi trong `_failure_reason`, các bản vá
-  `gflow_prompt_guard`/`gflow_models` (cài một lần lúc runner khởi động, vì đã chạy trong cùng
-  tiến trình).
+  `gflow_prompt_guard`/`gflow_models` (cài một lần lúc `warm_child` khởi động, vì chạy trong tiến
+  trình con riêng). Lưu ý khi rollback: `warm_child.py` và `server.py` phải cùng phiên bản với
+  `src/integrations/google-flow-try-on/client.ts` (xem mục Rollback trong
+  [`google-flow-virtual-try-on.md`](google-flow-virtual-try-on.md#rollback)).
 - `_ensure_project` (tạo project một lần) vẫn dùng đường subprocess cũ, vì chỉ chạy một lần và
   không nằm trên đường nóng. Chỉ cần chạy xong trước khi runner mở client.
 

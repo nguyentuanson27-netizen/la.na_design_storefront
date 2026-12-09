@@ -55,16 +55,17 @@ Operator gates before turning overflow on in production: the Vertex project/bill
 least-privilege service account, the credential mounted read-only (see `deploy/vps/env.example`),
 an agreed daily cap, a live Vertex generation and the consented minor test on Vertex.
 
-For the Flow provider, the model policy is explicit:
+For the Flow provider, the model and format policy is explicit:
 
-1. attempt **Nano Banana Pro** (`nano-pro`) first;
+1. attempt **Nano Banana 3** first (gflow `nano-pro` slot `Model.GEM_PIX_2`, which the worker's launcher maps to Flow's "Nano Banana 3" menu entry at **`9:16`** aspect ratio and **`x1`** count, verified at submit by a single `BELUGA_THINKING_*` wire key or explicit `LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY` override);
 2. only when that attempt is rejected for **any quota, rate-limit (HTTP 429, RESOURCE_EXHAUSTED,
    including per-minute or unspecified limits) or Flow credit refusal**, attempt **Nano Banana 2.1**
    once (gflow `nano2`, which the worker's launcher pins to
-   Flow's "Nano Banana 2.1" menu entry);
+   Flow's "Nano Banana 2.1" menu entry at **`9:16`** and **`x1`**);
 3. do not fall back for authentication failures, safety/content refusals, WAF/reCAPTCHA unusual
    activity, generic network/provider failures, selector drift or timeout;
 4. never fall back to Nano Banana 2, Nano Banana 2 Lite or a video model.
+5. reject cross-model keys, mixed/ambiguous keys (carrying keys from both models), and invalid key overrides fail-closed before submit.
 
 The fallback is deliberate product behavior, not a hidden "try another model" retry.
 
@@ -86,8 +87,8 @@ the product image as the garment reference, preserve identity/apparent age/pose/
 garment silhouette/color/pattern/details, avoid unrelated accessories or sexualisation, and produce
 one realistic fashion try-on image.
 
-The worker requests exactly one image. A returned image is untrusted and must be signature-validated
-as JPEG/PNG before it is returned to the shopper.
+The worker requests exactly **one image (`x1`) at `9:16` aspect ratio**. A returned image is untrusted and must be signature-validated
+as JPEG/PNG/WebP before it is returned to the shopper. Because the storefront allow-lists worker-reported models (`ALLOWED_MODELS` in `src/integrations/google-flow-try-on/client.ts`), storefront and worker upgrades or rollbacks across the `nano-banana-3` contract must be coordinated (see [`google-flow-virtual-try-on.md`](../integrations/google-flow-virtual-try-on.md#rollback)).
 
 ## Runtime shape
 
@@ -167,10 +168,10 @@ or Vertex fallback.
 - [ ] `LA_TRY_ON_PROVIDER=flow` selects Flow; `vertex` preserves the existing provider.
 - [ ] Flow configuration fails closed when worker URL/token are missing or malformed.
 - [ ] Storefront sends only validated person/product images to the private worker.
-- [ ] Worker selects Nano Banana Pro first.
-- [ ] Any Pro quota, rate-limit (incl. per-minute, HTTP 429, unspecified RESOURCE_EXHAUSTED) or credit
-      refusal causes exactly one Nano Banana 2.1 attempt.
-- [ ] A Nano Banana 2.1 submit is accepted only with its live-captured wire model key configured.
+- [ ] Worker selects **Nano Banana 3** first at **`9:16`**, **`x1`** (`BELUGA_THINKING_*` or explicit `LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY`), rejecting 2.1/legacy/mixed keys and invalid overrides.
+- [ ] Any Nano Banana 3 quota, rate-limit (incl. per-minute, HTTP 429, unspecified RESOURCE_EXHAUSTED) or credit
+      refusal causes exactly one **Nano Banana 2.1** attempt (`9:16`, `x1`).
+- [ ] A Nano Banana 2.1 submit is accepted only with its live-captured wire model key configured, and rejects `BELUGA_THINKING_*`, legacy, and mixed keys.
 - [ ] WAF/reCAPTCHA, auth, safety, timeout, selector drift and generic failures do **not** trigger
       model fallback.
 - [ ] There is never an automatic Flow -> Vertex fallback after a Flow request; with overflow on,
@@ -190,7 +191,7 @@ or Vertex fallback.
       hashes; the Python base image is digest-pinned and Chrome is version-pinned with an explicit
       review/live-smoke update policy.
 - [ ] Lint, typecheck, tests and build pass.
-- [ ] Live Flow generation, Pro-quota -> Nano2 fallback, persistent-profile inspection/cleanup,
+- [ ] Live Flow generation (`Nano Banana 3`, `9:16`, `x1`), Nano Banana 3 quota -> Nano Banana 2.1 fallback, persistent-profile inspection/cleanup,
       Google Flow privacy behavior and minor safety are recorded as human/operator gates before
       production enablement.
 

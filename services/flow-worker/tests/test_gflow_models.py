@@ -103,12 +103,18 @@ class ModelKeyAndQuotaDetailTest(unittest.TestCase):
             self.assertNotIn(shopper_data, detail)
 
     def test_configured_key_must_look_like_a_wire_enum(self):
-        for value, expected in (("NANO_BANANA_2_1", "NANO_BANANA_2_1"), ("", None), ("bad key", None)):
+        for value, expected in (
+            ("NANO_BANANA_2_1", "NANO_BANANA_2_1"),
+            ("", None),
+            ("bad key", None),
+            ("BELUGA_THINKING_MED", None),
+            ("BELUGA_THINKING_LOW", None),
+        ):
             with patch.dict(os.environ, {"FLOW_NANO_BANANA_2_1_MODEL_KEY": value}):
                 self.assertEqual(gflow_models.configured_model_key(), expected)
 
     def test_another_models_key_is_never_accepted_as_nano_banana_2_1(self):
-        for key in gflow_models.KNOWN_MODEL_KEYS:
+        for key in (*gflow_models.KNOWN_MODEL_KEYS, "BELUGA_THINKING_MED", "BELUGA_THINKING_HIGH"):
             with self.subTest(key=key):
                 with patch.dict(os.environ, {"FLOW_NANO_BANANA_2_1_MODEL_KEY": key}):
                     self.assertIsNone(gflow_models.configured_model_key())
@@ -130,8 +136,30 @@ class ModelKeyAndQuotaDetailTest(unittest.TestCase):
         self.assertIsNone(problem(submit_body("BELUGA_THINKING_LOW")))
         self.assertIsNotNone(problem(submit_body("BELUGA")))
         self.assertIsNotNone(problem(submit_body("GEM_PIX_2")))
+        self.assertIsNotNone(problem(submit_body("BELUGA_THINKING_MED", "BELUGA")))
+        self.assertIsNotNone(problem(submit_body("BELUGA_THINKING_MED", "BELUGA_THINKING_LOW")))
+        self.assertIsNotNone(
+            problem(submit_body("BELUGA_THINKING_MED", "CUSTOM_2_1"), disallowed_2_1_key="CUSTOM_2_1")
+        )
+        self.assertIsNotNone(problem(submit_body("CUSTOM_2_1"), disallowed_2_1_key="CUSTOM_2_1"))
         self.assertIsNone(problem(submit_body("CUSTOM_NB3_KEY"), "CUSTOM_NB3_KEY"))
         self.assertIsNotNone(problem(submit_body("BELUGA_THINKING_MED"), "CUSTOM_NB3_KEY"))
+        self.assertIsNotNone(problem(submit_body("CUSTOM_NB3_KEY", "BELUGA_THINKING_MED"), "CUSTOM_NB3_KEY"))
+        # 2.1 guard also rejects Nano 3 wire keys and mixed bodies.
+        p21 = gflow_models.nano_banana_2_1_body_problem
+        self.assertIsNotNone(p21(submit_body("BELUGA_THINKING_MED"), "BELUGA_THINKING_MED"))
+        self.assertIsNotNone(p21(submit_body("NANO_BANANA_2_1", "BELUGA_THINKING_MED"), "NANO_BANANA_2_1"))
+        self.assertIsNotNone(
+            p21(submit_body("NANO_BANANA_2_1", "CUSTOM_NB3_KEY"), "NANO_BANANA_2_1", disallowed_nano3_key="CUSTOM_NB3_KEY")
+        )
+        # Invalid FLOW_NANO_BANANA_3_MODEL_KEY config fails closed rather than accepting defaults.
+        for bad in ("bad key", "GEM_PIX_2", "BELUGA", "NANO_BANANA_2_1"):
+            with patch.dict(
+                os.environ,
+                {"FLOW_NANO_BANANA_2_1_MODEL_KEY": "NANO_BANANA_2_1", "FLOW_NANO_BANANA_3_MODEL_KEY": bad},
+            ):
+                self.assertIsNone(gflow_models.configured_nano3_model_key())
+                self.assertIsNotNone(gflow_models.nano_banana_3_config_problem())
 
 
 @unittest.skipUnless(HAS_GFLOW, "needs gflow-cli 0.82.1")
@@ -229,6 +257,64 @@ class GflowModelPatchTest(unittest.TestCase):
                 patch.dict(os.environ, {"FLOW_NANO_BANANA_2_1_MODEL_KEY": key}),
             ):
                 self.assertIsNotNone(mc._image_body_problem(submit_body(key), refs, Model.NARWHAL))
+
+    def test_cross_model_mixed_keys_and_invalid_config_fail_closed_through_mc(self):
+        from gflow_cli.api.image import Model
+        from gflow_cli.api.transports import migrated_composer as mc
+
+        refs = (PERSON_ID, GARMENT_ID)
+        with (
+            patch.object(gflow_prompt_guard, "_expected_prompt", TRY_ON_PROMPT),
+            patch.dict(
+                os.environ,
+                {"FLOW_NANO_BANANA_2_1_MODEL_KEY": "NANO_BANANA_2_1", "FLOW_NANO_BANANA_3_MODEL_KEY": ""},
+            ),
+        ):
+            # Cross-model rejection in both directions.
+            self.assertIsNotNone(mc._image_body_problem(submit_body("BELUGA_THINKING_MED"), refs, Model.NARWHAL))
+            self.assertIsNotNone(mc._image_body_problem(submit_body("NANO_BANANA_2_1"), refs, Model.GEM_PIX_2))
+            # Mixed / ambiguous bodies carrying keys from both models.
+            self.assertIsNotNone(
+                mc._image_body_problem(submit_body("NANO_BANANA_2_1", "BELUGA_THINKING_MED"), refs, Model.NARWHAL)
+            )
+            self.assertIsNotNone(
+                mc._image_body_problem(submit_body("BELUGA_THINKING_MED", "NANO_BANANA_2_1"), refs, Model.GEM_PIX_2)
+            )
+            self.assertIsNotNone(
+                mc._image_body_problem(submit_body("BELUGA_THINKING_MED", "BELUGA"), refs, Model.GEM_PIX_2)
+            )
+            # Reference and prompt guards still fail closed for Nano Banana 3.
+            self.assertIsNotNone(
+                mc._image_body_problem(submit_body("BELUGA_THINKING_MED"), (PERSON_ID, MISSING_ID), Model.GEM_PIX_2)
+            )
+            empty_prompt = "f.req=" + json.dumps([[["ogiZ0b", json.dumps([["", [[[None, 1, PERSON_ID]], [[None, 1, GARMENT_ID]]]], "BELUGA_THINKING_MED"]), None, "generic"]]]) + "&at=token"
+            self.assertIsNotNone(mc._image_body_problem(empty_prompt, refs, Model.GEM_PIX_2))
+
+        # Invalid Nano Banana 3 override fails closed even if body has BELUGA_THINKING_MED.
+        for bad_override in ("bad key", "GEM_PIX_2", "BELUGA", "NANO_BANANA_2_1"):
+            with (
+                self.subTest(bad_override=bad_override),
+                patch.object(gflow_prompt_guard, "_expected_prompt", TRY_ON_PROMPT),
+                patch.dict(
+                    os.environ,
+                    {"FLOW_NANO_BANANA_2_1_MODEL_KEY": "NANO_BANANA_2_1", "FLOW_NANO_BANANA_3_MODEL_KEY": bad_override},
+                ),
+            ):
+                self.assertIsNotNone(mc._image_body_problem(submit_body("BELUGA_THINKING_MED"), refs, Model.GEM_PIX_2))
+
+        # Valid explicit Nano Banana 3 override rejects other models and mixed bodies.
+        with (
+            patch.object(gflow_prompt_guard, "_expected_prompt", TRY_ON_PROMPT),
+            patch.dict(
+                os.environ,
+                {"FLOW_NANO_BANANA_2_1_MODEL_KEY": "NANO_BANANA_2_1", "FLOW_NANO_BANANA_3_MODEL_KEY": "CUSTOM_NB3_KEY"},
+            ),
+        ):
+            self.assertIsNone(mc._image_body_problem(submit_body("CUSTOM_NB3_KEY"), refs, Model.GEM_PIX_2))
+            self.assertIsNotNone(mc._image_body_problem(submit_body("BELUGA_THINKING_MED"), refs, Model.GEM_PIX_2))
+            self.assertIsNotNone(
+                mc._image_body_problem(submit_body("NANO_BANANA_2_1", "CUSTOM_NB3_KEY"), refs, Model.NARWHAL)
+            )
 
 
 MODEL_PICKER = """<!doctype html><html><body>
@@ -352,8 +438,8 @@ class NanoBanana21PickerTest(unittest.TestCase):
             <button role="radio" aria-checked="false"><mat-icon>videocam</mat-icon>Video</button>
             <button id="aspect"><span id="aspect-label">3:4</span><mat-icon>arrow_drop_down</mat-icon></button>
             <button id="model"><span id="label">🍌 Nano Banana 3</span><mat-icon>arrow_drop_down</mat-icon></button>
-            <button role="radio" aria-checked="true">x1</button>
-            <button role="radio" aria-checked="false">x2</button>
+            <button id="count-1" role="radio" aria-checked="false">x1</button>
+            <button id="count-2" role="radio" aria-checked="true">x2</button>
           </div>
         </div>
         <div id="menu" hidden></div>
@@ -370,6 +456,12 @@ class NanoBanana21PickerTest(unittest.TestCase):
           }
           menu.hidden = false;
         };
+        for (const btn of [document.getElementById("count-1"), document.getElementById("count-2")]) {
+          btn.onclick = () => {
+            document.getElementById("count-1").setAttribute("aria-checked", btn.id === "count-1" ? "true" : "false");
+            document.getElementById("count-2").setAttribute("aria-checked", btn.id === "count-2" ? "true" : "false");
+          };
+        }
         </script></body></html>"""
 
         async def scenario():
@@ -383,11 +475,16 @@ class NanoBanana21PickerTest(unittest.TestCase):
                     comp._close_pane = lambda _p, **_k: asyncio.sleep(0)
                     req = GenerateImageRequest(prompt="test", model=Model.GEM_PIX_2, aspect=Aspect.from_cli("9:16"), count=1)
                     await comp.apply_image_settings(page, req)
-                    return await page.locator("#aspect-label").text_content(), await page.locator("#label").text_content()
+                    return (
+                        await page.locator("#aspect-label").text_content(),
+                        await page.locator("#label").text_content(),
+                        await page.locator("#count-1").get_attribute("aria-checked"),
+                        await page.locator("#count-2").get_attribute("aria-checked"),
+                    )
                 finally:
                     await browser.close()
 
-        self.assertEqual(asyncio.run(scenario()), ("9:16", "🍌 Nano Banana 3"))
+        self.assertEqual(asyncio.run(scenario()), ("9:16", "🍌 Nano Banana 3", "true", "false"))
 
 
 @unittest.skipUnless(HAS_GFLOW and HAS_PLAYWRIGHT, "needs gflow-cli 0.82.1 and playwright")
