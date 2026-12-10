@@ -723,19 +723,32 @@ class WorkerGenerationError(RuntimeError):
 class Handler(BaseHTTPRequestHandler):
     server_version = "flow-try-on-worker"
     sys_version = ""
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, _format: str, *_args: Any) -> None:
         # Request metadata can include sensitive operational detail. The storefront owns telemetry.
         return
 
-    def _json(self, status: int, body: dict[str, Any]) -> None:
+    def _json(self, status: int, body: dict[str, Any]) -> int:
         payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("content-type", "application/json")
-        self.send_header("cache-control", "no-store")
-        self.send_header("content-length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self.close_connection = True
+        try:
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("cache-control", "no-store")
+            self.send_header("connection", "close")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except OSError as exc:
+            _event(
+                "flow_try_on.response_write_failed",
+                status=str(status),
+                error_class=type(exc).__name__,
+                payload_bytes=str(len(payload)),
+            )
+            raise
+        return len(payload)
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path != "/health":
@@ -881,7 +894,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(502, {"ok": False, "reason": "GENERATION_FAILED"})
                 return
 
-            self._json(
+            payload_bytes = self._json(
                 200,
                 {
                     "ok": True,
@@ -890,6 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                     "imageBase64": base64.b64encode(image).decode("ascii"),
                 },
             )
+            _event("flow_try_on.response_sent", model=model, payload_bytes=str(payload_bytes))
         finally:
             _generation_lock.release()
 
