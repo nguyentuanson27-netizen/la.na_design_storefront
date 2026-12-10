@@ -1,6 +1,7 @@
 import { readBoundedBody, sniffImageMime } from "../../commerce/try-on-image.ts";
 import type { TryOnFailureReason, TryOnImageMimeType } from "../../commerce/try-on-policy.ts";
 import type { FlowTryOnRuntimeConfig } from "../../commerce/try-on-provider.ts";
+import type { TryOnFlowInvalidField, TryOnSignalInput } from "../../operations/try-on-observability.ts";
 
 type Image = Readonly<{ bytes: Uint8Array; mimeType: TryOnImageMimeType }>;
 type FlowFailureReason = Extract<
@@ -68,24 +69,61 @@ function parseFailureReason(status: number, body: unknown): GenerateResult {
   return failed("GENERATION_FAILED");
 }
 
-function parseSuccess(body: unknown): GenerateResult {
-  if (typeof body !== "object" || body === null) return failed("GENERATION_FAILED");
+function parseDeclaredLength(response: Response): number | undefined {
+  const raw = response.headers.get("content-length");
+  if (raw === null) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function readErrorMeta(error: unknown): Readonly<{ errorName?: string; errorCode?: string }> {
+  if (!(error instanceof Error)) return {};
+  const record = error as Error & { code?: unknown; cause?: unknown };
+  const cause = typeof record.cause === "object" && record.cause !== null ? (record.cause as { name?: unknown; code?: unknown }) : undefined;
+  const errorName =
+    typeof cause?.name === "string" ? cause.name : typeof record.name === "string" ? record.name : undefined;
+  const errorCode =
+    typeof cause?.code === "string" ? cause.code : typeof record.code === "string" ? record.code : undefined;
+  return {
+    ...(errorName === undefined ? {} : { errorName }),
+    ...(errorCode === undefined ? {} : { errorCode }),
+  };
+}
+
+function parseSuccess(
+  body: unknown,
+  onInvalidField?: (field: TryOnFlowInvalidField) => void,
+): GenerateResult {
+  if (typeof body !== "object" || body === null) {
+    onInvalidField?.("not_object");
+    return failed("GENERATION_FAILED");
+  }
   const value = body as Record<string, unknown>;
+  if (value.ok !== true) {
+    onInvalidField?.("not_ok");
+    return failed("GENERATION_FAILED");
+  }
+  if (typeof value.model !== "string" || !ALLOWED_MODELS.has(value.model)) {
+    onInvalidField?.("model");
+    return failed("GENERATION_FAILED");
+  }
+  if (value.mimeType !== "image/jpeg" && value.mimeType !== "image/png" && value.mimeType !== "image/webp") {
+    onInvalidField?.("mime_type");
+    return failed("GENERATION_FAILED");
+  }
   if (
-    value.ok !== true ||
-    typeof value.model !== "string" ||
-    !ALLOWED_MODELS.has(value.model) ||
-    (value.mimeType !== "image/jpeg" && value.mimeType !== "image/png" && value.mimeType !== "image/webp") ||
     typeof value.imageBase64 !== "string" ||
     value.imageBase64.length === 0 ||
     value.imageBase64.length % 4 !== 0 ||
     !BASE64_PATTERN.test(value.imageBase64)
   ) {
+    onInvalidField?.("image_base64");
     return failed("GENERATION_FAILED");
   }
 
   const bytes = new Uint8Array(Buffer.from(value.imageBase64, "base64"));
   if (bytes.byteLength === 0 || sniffImageMime(bytes) !== value.mimeType) {
+    onInvalidField?.("mime_mismatch");
     return failed("GENERATION_FAILED");
   }
   return { ok: true, image: { bytes, mimeType: value.mimeType } };
@@ -95,12 +133,22 @@ export function createGoogleFlowTryOnClient({
   config,
   fetch: injectedFetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  onDiagnostic,
 }: Readonly<{
   config: FlowTryOnRuntimeConfig;
   fetch?: FetchLike;
   timeoutMs?: number;
+  onDiagnostic?: (signal: TryOnSignalInput) => void;
 }>) {
   const doFetch: FetchLike = injectedFetch ?? ((input, init) => fetch(input, init));
+
+  function reportFailure(fields: Omit<TryOnSignalInput, "name" | "provider">): void {
+    try {
+      onDiagnostic?.({ name: "try_on.flow_client_failed", provider: "flow", ...fields });
+    } catch {
+      // Telemetry must never fail a shopper's request.
+    }
+  }
 
   async function generate({ person, product }: Readonly<{ person: Image; product: Image }>): Promise<GenerateResult> {
     const controller = new AbortController();
@@ -112,6 +160,7 @@ export function createGoogleFlowTryOnClient({
     try {
       const response = await doFetch(`${config.workerUrl}/v1/try-on`, {
         method: "POST",
+        cache: "no-store",
         redirect: "error",
         signal: controller.signal,
         headers: {
@@ -131,19 +180,53 @@ export function createGoogleFlowTryOnClient({
         }),
       });
 
+      const contentLength = parseDeclaredLength(response);
       const bytes = await readBoundedBody(response.body, MAX_RESPONSE_BYTES, { signal: controller.signal });
-      if (bytes === null) return failed("GENERATION_FAILED");
+      if (bytes === null) {
+        reportFailure({ stage: "body_overflow", httpStatus: response.status, contentLength });
+        return failed("GENERATION_FAILED");
+      }
 
       let body: unknown;
       try {
         body = JSON.parse(new TextDecoder().decode(bytes));
-      } catch {
+      } catch (error) {
+        reportFailure({
+          stage: "json_parse",
+          httpStatus: response.status,
+          contentLength,
+          bytesLength: bytes.byteLength,
+          ...readErrorMeta(error),
+        });
         return failed("GENERATION_FAILED");
       }
 
-      return response.ok ? parseSuccess(body) : parseFailure(response.status, body);
+      if (!response.ok) {
+        const result = parseFailure(response.status, body);
+        if (!result.ok && result.reason === "GENERATION_FAILED") {
+          reportFailure({
+            stage: "http_error",
+            httpStatus: response.status,
+            contentLength,
+            bytesLength: bytes.byteLength,
+          });
+        }
+        return result;
+      }
+
+      return parseSuccess(body, (invalidField) => {
+        reportFailure({
+          stage: "invalid_payload",
+          httpStatus: response.status,
+          contentLength,
+          bytesLength: bytes.byteLength,
+          invalidField,
+        });
+      });
     } catch (error) {
-      return failed(isTimeout(error) || controller.signal.aborted ? "TIMEOUT" : "GENERATION_FAILED");
+      if (isTimeout(error) || controller.signal.aborted) return failed("TIMEOUT");
+      reportFailure({ stage: "fetch_error", ...readErrorMeta(error) });
+      return failed("GENERATION_FAILED");
     } finally {
       clearTimeout(timeout);
     }

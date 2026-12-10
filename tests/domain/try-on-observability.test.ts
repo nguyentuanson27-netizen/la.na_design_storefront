@@ -70,3 +70,42 @@ test("routing signals carry only a known provider and cause", () => {
     { name: "try_on.primary_marked_down" },
   );
 });
+
+test("flow_client_failed diagnostics allow only bounded non-sensitive metadata", () => {
+  assert.deepEqual(
+    buildTryOnSignal({
+      name: "try_on.flow_client_failed",
+      provider: "flow",
+      stage: "fetch_error",
+      httpStatus: 502,
+      contentLength: 7405987,
+      bytesLength: 1024,
+      errorName: "SocketError",
+      errorCode: "UND_ERR_SOCKET",
+      invalidField: "mime_mismatch",
+    }),
+    {
+      name: "try_on.flow_client_failed",
+      provider: "flow",
+      stage: "fetch_error",
+      httpStatus: 502,
+      contentLength: 7405987,
+      bytesLength: 1024,
+      errorName: "SocketError",
+      errorCode: "UND_ERR_SOCKET",
+      invalidField: "mime_mismatch",
+    },
+  );
+  assert.deepEqual(
+    buildTryOnSignal({
+      name: "try_on.flow_client_failed",
+      stage: "bad_stage" as never,
+      httpStatus: 999,
+      contentLength: -1,
+      errorName: "connect ECONNREFUSED token=secret",
+      errorCode: "ERR with spaces",
+      invalidField: "secretField" as never,
+    }),
+    { name: "try_on.flow_client_failed" },
+  );
+});

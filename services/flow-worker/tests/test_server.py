@@ -802,5 +802,90 @@ class ProCooldownTest(unittest.TestCase):
         self.assertEqual(names.count("flow_try_on.model_fallback"), 1)
 
 
+class HttpResponseTelemetryTest(unittest.TestCase):
+    TOKEN = "t" * 40
+
+    def test_try_on_success_uses_http_1_1_close_and_logs_response_sent(self):
+        import base64
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        events = []
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        img_b64 = base64.b64encode(PNG).decode("ascii")
+        req_body = json.dumps(
+            {
+                "person": {"mimeType": "image/png", "imageBase64": img_b64},
+                "product": {"mimeType": "image/png", "imageBase64": img_b64},
+            }
+        ).encode("utf-8")
+
+        with (
+            patch.object(server, "TOKEN", self.TOKEN),
+            patch.object(server, "_profile_present", return_value=True),
+            patch.object(server, "_generate", return_value=("nano-banana-3", PNG, "image/png")),
+            patch.object(server, "_event", side_effect=lambda name, **fields: events.append((name, fields))),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+            conn.request(
+                "POST",
+                "/v1/try-on",
+                body=req_body,
+                headers={
+                    "authorization": f"Bearer {self.TOKEN}",
+                    "content-type": "application/json",
+                    "content-length": str(len(req_body)),
+                },
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            conn.close()
+
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.version, 11)
+        self.assertEqual(resp.getheader("connection"), "close")
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["model"], "nano-banana-3")
+        self.assertIn(
+            ("flow_try_on.response_sent", {"model": "nano-banana-3", "payload_bytes": str(len(raw))}),
+            events,
+        )
+
+    def test_json_write_failure_emits_response_write_failed(self):
+        events = []
+        handler = server.Handler.__new__(server.Handler)
+        handler.close_connection = False
+        handler.send_response = lambda *_a, **_kw: None
+        handler.send_header = lambda *_a, **_kw: None
+        handler.end_headers = lambda *_a, **_kw: None
+
+        class _BrokenWriter:
+            def write(self, _data):
+                raise BrokenPipeError("client disconnected")
+
+        handler.wfile = _BrokenWriter()
+        with (
+            patch.object(server, "_event", side_effect=lambda name, **fields: events.append((name, fields))),
+            self.assertRaises(BrokenPipeError),
+        ):
+            handler._json(200, {"ok": True})
+
+        self.assertEqual(
+            events,
+            [
+                (
+                    "flow_try_on.response_write_failed",
+                    {"status": "200", "error_class": "BrokenPipeError", "payload_bytes": "11"},
+                )
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

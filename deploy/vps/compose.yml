@@ -163,7 +163,7 @@ services:
       FLOW_WARM_BROWSER: ${LA_TRY_ON_FLOW_WARM_BROWSER:-false}
       FLOW_WARM_IDLE_SECONDS: "1800"
       FLOW_WARM_MAX_JOBS: "50"
-      FLOW_WARM_MAX_RSS_MB: "1200"
+      FLOW_WARM_MAX_RSS_MB: "${LA_TRY_ON_FLOW_WARM_MAX_RSS_MB:-1200}"
       # Mention gestures wait on the page instead of gflow's fixed sleeps. Set
       # LA_TRY_ON_FLOW_MENTION_FAST=0 and redeploy to restore the fixed sleeps.
       FLOW_MENTION_FAST: ${LA_TRY_ON_FLOW_MENTION_FAST:-1}
@@ -194,8 +194,8 @@ services:
     # A warm Chrome stays resident, so the container is capped: past the limit Docker restarts this
     # worker (cold) instead of starving the rest of the host. The worker recycles Chrome at
     # FLOW_WARM_MAX_RSS_MB, well below this ceiling.
-    mem_limit: 1536m
-    memswap_limit: 1536m
+    mem_limit: ${LA_TRY_ON_FLOW_WORKER_MEM_LIMIT:-1536m}
+    memswap_limit: ${LA_TRY_ON_FLOW_WORKER_MEM_LIMIT:-1536m}
     cpus: "1.5"
     networks:
       - backend

@@ -65,7 +65,7 @@ export const tryOnService = createTryOnService({
   fetchProductImage: (url) => fetchTryOnGarmentImage(url),
   generate: ({ config, person, product }) =>
     config.provider === "flow"
-      ? createGoogleFlowTryOnClient({ config }).generate({ person, product })
+      ? createGoogleFlowTryOnClient({ config, onDiagnostic: emitTryOnSignal }).generate({ person, product })
       : createVertexTryOnClient({
           config,
           getAccessToken: getGoogleAccessToken,

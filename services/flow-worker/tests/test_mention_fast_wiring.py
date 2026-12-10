@@ -61,6 +61,15 @@ class MentionFastDeployWiringTest(unittest.TestCase):
         example = ENV_EXAMPLE.read_text(encoding="utf-8")
         self.assertRegex(example, r"(?m)^LA_TRY_ON_FLOW_NANO_BANANA_3_MODEL_KEY=$")
 
+    def test_compose_forwards_warm_rss_and_mem_limit_overrides(self):
+        block = self.flow_worker_block()
+        self.assertIn('FLOW_WARM_MAX_RSS_MB: "${LA_TRY_ON_FLOW_WARM_MAX_RSS_MB:-1200}"', block)
+        self.assertIn("mem_limit: ${LA_TRY_ON_FLOW_WORKER_MEM_LIMIT:-1536m}", block)
+        self.assertIn("memswap_limit: ${LA_TRY_ON_FLOW_WORKER_MEM_LIMIT:-1536m}", block)
+        example = ENV_EXAMPLE.read_text(encoding="utf-8")
+        self.assertRegex(example, r"(?m)^LA_TRY_ON_FLOW_WARM_MAX_RSS_MB=1200$")
+        self.assertRegex(example, r"(?m)^LA_TRY_ON_FLOW_WORKER_MEM_LIMIT=1536m$")
+
 
 if __name__ == "__main__":
     unittest.main()

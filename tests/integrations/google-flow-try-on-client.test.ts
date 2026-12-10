@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createGoogleFlowTryOnClient } from "../../src/integrations/google-flow-try-on/client.ts";
+import type { TryOnSignalInput } from "../../src/operations/try-on-observability.ts";
 import { JPEG_BYTES, PNG_BYTES, WEBP_BYTES } from "../support/try-on-fixtures.ts";
 
 const config = {
@@ -51,6 +52,7 @@ test("the storefront sends exactly the two approved images to the private worker
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, "http://flow-worker:8787/v1/try-on");
   assert.equal(calls[0]!.init.method, "POST");
+  assert.equal(calls[0]!.init.cache, "no-store");
   assert.equal(calls[0]!.init.redirect, "error");
 
   const headers = new Headers(calls[0]!.init.headers);
@@ -172,4 +174,79 @@ test("network failure and deadline expiry do not escape provider detail", async 
     ok: false,
     reason: "TIMEOUT",
   });
+});
+
+test("diagnostics record safe failure stage, field, and error codes without leaking upstream text", async () => {
+  const diagnostics: TryOnSignalInput[] = [];
+  const baseFetch = (response: Response | (() => Promise<Response>)) =>
+    createGoogleFlowTryOnClient({
+      config,
+      fetch: async () => (typeof response === "function" ? response() : response),
+      timeoutMs: 1_000,
+      onDiagnostic: (signal) => diagnostics.push(signal),
+    });
+
+  await baseFetch(json({ ok: true, model: "unknown", mimeType: "image/png", imageBase64: b64(PNG_BYTES) })).generate({
+    person,
+    product,
+  });
+  await baseFetch(new Response("not-json", { status: 200, headers: { "content-length": "8" } })).generate({
+    person,
+    product,
+  });
+  await baseFetch(json({ ok: false, detail: "secret" }, 502)).generate({ person, product });
+  await baseFetch(async () => {
+    const err = new TypeError("fetch failed");
+    (err as Error & { cause?: unknown }).cause = Object.assign(new Error("other side closed"), {
+      name: "SocketError",
+      code: "UND_ERR_SOCKET",
+    });
+    throw err;
+  }).generate({ person, product });
+
+  assert.deepEqual(
+    diagnostics.map((d) => ({
+      name: d.name,
+      stage: d.stage,
+      invalidField: d.invalidField,
+      httpStatus: d.httpStatus,
+      errorName: d.errorName,
+      errorCode: d.errorCode,
+    })),
+    [
+      {
+        name: "try_on.flow_client_failed",
+        stage: "invalid_payload",
+        invalidField: "model",
+        httpStatus: 200,
+        errorName: undefined,
+        errorCode: undefined,
+      },
+      {
+        name: "try_on.flow_client_failed",
+        stage: "json_parse",
+        invalidField: undefined,
+        httpStatus: 200,
+        errorName: "SyntaxError",
+        errorCode: undefined,
+      },
+      {
+        name: "try_on.flow_client_failed",
+        stage: "http_error",
+        invalidField: undefined,
+        httpStatus: 502,
+        errorName: undefined,
+        errorCode: undefined,
+      },
+      {
+        name: "try_on.flow_client_failed",
+        stage: "fetch_error",
+        invalidField: undefined,
+        httpStatus: undefined,
+        errorName: "SocketError",
+        errorCode: "UND_ERR_SOCKET",
+      },
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(diagnostics), /secret|other side closed/);
 });
