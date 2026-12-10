@@ -859,9 +859,10 @@ class HttpResponseTelemetryTest(unittest.TestCase):
 
     def test_json_write_failure_emits_response_write_failed(self):
         events = []
+        send_calls = []
         handler = server.Handler.__new__(server.Handler)
         handler.close_connection = False
-        handler.send_response = lambda *_a, **_kw: None
+        handler.send_response = lambda status, *_a, **_kw: send_calls.append(status)
         handler.send_header = lambda *_a, **_kw: None
         handler.end_headers = lambda *_a, **_kw: None
 
@@ -876,12 +877,50 @@ class HttpResponseTelemetryTest(unittest.TestCase):
         ):
             handler._json(200, {"ok": True})
 
+        self.assertEqual(send_calls, [200])
         self.assertEqual(
             events,
             [
                 (
                     "flow_try_on.response_write_failed",
                     {"status": "200", "error_class": "BrokenPipeError", "payload_bytes": "11"},
+                )
+            ],
+        )
+
+    def test_json_header_failure_emits_response_write_failed_and_never_retries(self):
+        events = []
+        send_calls = []
+        writes = []
+        handler = server.Handler.__new__(server.Handler)
+        handler.close_connection = False
+        handler.send_response = lambda status, *_a, **_kw: send_calls.append(status)
+        handler.send_header = lambda *_a, **_kw: None
+
+        def broken_end_headers():
+            raise ConnectionResetError("connection reset during headers")
+
+        handler.end_headers = broken_end_headers
+
+        class _RecordingWriter:
+            def write(self, data):
+                writes.append(data)
+
+        handler.wfile = _RecordingWriter()
+        with (
+            patch.object(server, "_event", side_effect=lambda name, **fields: events.append((name, fields))),
+            self.assertRaises(ConnectionResetError),
+        ):
+            handler._json(200, {"ok": True})
+
+        self.assertEqual(send_calls, [200])
+        self.assertEqual(writes, [])
+        self.assertEqual(
+            events,
+            [
+                (
+                    "flow_try_on.response_write_failed",
+                    {"status": "200", "error_class": "ConnectionResetError", "payload_bytes": "11"},
                 )
             ],
         )

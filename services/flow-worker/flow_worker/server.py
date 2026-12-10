@@ -732,13 +732,13 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, body: dict[str, Any]) -> int:
         payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
         self.close_connection = True
-        self.send_response(status)
-        self.send_header("content-type", "application/json")
-        self.send_header("cache-control", "no-store")
-        self.send_header("connection", "close")
-        self.send_header("content-length", str(len(payload)))
-        self.end_headers()
         try:
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("cache-control", "no-store")
+            self.send_header("connection", "close")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
             self.wfile.write(payload)
         except OSError as exc:
             _event(

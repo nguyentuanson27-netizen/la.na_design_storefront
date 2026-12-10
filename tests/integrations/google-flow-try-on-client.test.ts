@@ -250,3 +250,62 @@ test("diagnostics record safe failure stage, field, and error codes without leak
   );
   assert.doesNotMatch(JSON.stringify(diagnostics), /secret|other side closed/);
 });
+
+test("HTTP 200 failure while streaming response body emits body_read_error with status and content-length", async () => {
+  const diagnostics: TryOnSignalInput[] = [];
+  const failingStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"ok":true,'));
+      const err = new TypeError("terminated secret-upstream");
+      (err as Error & { cause?: unknown }).cause = Object.assign(new Error("other side closed"), {
+        name: "SocketError",
+        code: "UND_ERR_SOCKET",
+      });
+      controller.error(err);
+    },
+  });
+  const client = createGoogleFlowTryOnClient({
+    config,
+    fetch: async () =>
+      new Response(failingStream, {
+        status: 200,
+        headers: { "content-type": "application/json", "content-length": "12345" },
+      }),
+    timeoutMs: 1_000,
+    onDiagnostic: (signal) => diagnostics.push(signal),
+  });
+
+  const result = await client.generate({ person, product });
+  assert.deepEqual(result, { ok: false, reason: "GENERATION_FAILED" });
+  assert.deepEqual(diagnostics, [
+    {
+      name: "try_on.flow_client_failed",
+      provider: "flow",
+      stage: "body_read_error",
+      httpStatus: 200,
+      contentLength: 12345,
+      errorName: "SocketError",
+      errorCode: "UND_ERR_SOCKET",
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /secret-upstream|other side closed/);
+
+  const timedDiagnostics: TryOnSignalInput[] = [];
+  const hangingStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"ok":true,'));
+    },
+  });
+  const timedClient = createGoogleFlowTryOnClient({
+    config,
+    fetch: async () =>
+      new Response(hangingStream, {
+        status: 200,
+        headers: { "content-type": "application/json", "content-length": "12345" },
+      }),
+    timeoutMs: 20,
+    onDiagnostic: (signal) => timedDiagnostics.push(signal),
+  });
+  assert.deepEqual(await timedClient.generate({ person, product }), { ok: false, reason: "TIMEOUT" });
+  assert.deepEqual(timedDiagnostics, []);
+});

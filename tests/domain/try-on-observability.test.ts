@@ -99,6 +99,26 @@ test("flow_client_failed diagnostics allow only bounded non-sensitive metadata",
   assert.deepEqual(
     buildTryOnSignal({
       name: "try_on.flow_client_failed",
+      provider: "flow",
+      stage: "body_read_error",
+      httpStatus: 200,
+      contentLength: 12345,
+      errorName: "SocketError",
+      errorCode: "UND_ERR_SOCKET",
+    }),
+    {
+      name: "try_on.flow_client_failed",
+      provider: "flow",
+      stage: "body_read_error",
+      httpStatus: 200,
+      contentLength: 12345,
+      errorName: "SocketError",
+      errorCode: "UND_ERR_SOCKET",
+    },
+  );
+  assert.deepEqual(
+    buildTryOnSignal({
+      name: "try_on.flow_client_failed",
       stage: "bad_stage" as never,
       httpStatus: 999,
       contentLength: -1,

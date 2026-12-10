@@ -53,6 +53,7 @@ export type TryOnSignalCause =
 /** Closed-vocabulary stage where the Flow client failed (`try_on.flow_client_failed`). */
 export type TryOnFlowClientFailureStage =
   | "fetch_error"
+  | "body_read_error"
   | "body_overflow"
   | "json_parse"
   | "http_error"
@@ -79,6 +80,7 @@ const CAUSES: readonly TryOnSignalCause[] = [
 ];
 const FLOW_FAILURE_STAGES: readonly TryOnFlowClientFailureStage[] = [
   "fetch_error",
+  "body_read_error",
   "body_overflow",
   "json_parse",
   "http_error",

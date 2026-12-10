@@ -181,7 +181,19 @@ export function createGoogleFlowTryOnClient({
       });
 
       const contentLength = parseDeclaredLength(response);
-      const bytes = await readBoundedBody(response.body, MAX_RESPONSE_BYTES, { signal: controller.signal });
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await readBoundedBody(response.body, MAX_RESPONSE_BYTES, { signal: controller.signal });
+      } catch (error) {
+        if (isTimeout(error) || controller.signal.aborted) return failed("TIMEOUT");
+        reportFailure({
+          stage: "body_read_error",
+          httpStatus: response.status,
+          contentLength,
+          ...readErrorMeta(error),
+        });
+        return failed("GENERATION_FAILED");
+      }
       if (bytes === null) {
         reportFailure({ stage: "body_overflow", httpStatus: response.status, contentLength });
         return failed("GENERATION_FAILED");
