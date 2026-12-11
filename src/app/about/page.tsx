@@ -251,6 +251,19 @@ function render(data: AboutViewModel, { t, rich }: RequestI18n) {
         </Link>
         .
       </p>
+
+      {/* The statement IP2Location's LITE licence (section 3) prescribes, verbatim in English and
+          translated for the Vietnamese page: a plain, crawlable link to www.ip2location.com. */}
+      <p className="mt-4 max-w-2xl text-xs leading-5 text-black/65">
+        {BRAND.identity.name} {t("sử dụng cơ sở dữ liệu IP2Location LITE cho")}{" "}
+        <a
+          className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4"
+          href="https://www.ip2location.com"
+        >
+          {t("định vị địa lý theo IP")}
+        </a>
+        .
+      </p>
     </PageShell>
   );
 }
